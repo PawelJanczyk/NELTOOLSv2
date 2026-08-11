@@ -1,0 +1,81 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\PriceCalculator;
+use App\Models\SyncSetting;
+use App\Services\ShopifyClient;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\View\View;
+
+class SettingsController extends Controller
+{
+    public function edit(ShopifyClient $shopify): View
+    {
+        $settings = SyncSetting::current();
+
+        return view('settings.edit', [
+            'settings' => $settings,
+            'shopifyConfigured' => $shopify->isConfigured(),
+            'writesEnabled' => $shopify->writesEnabled(),
+            'roundingModes' => PriceCalculator::ROUNDING_MODES,
+        ]);
+    }
+
+    public function update(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'csv_url' => ['required', 'url'],
+            'supplier_discount_percent' => ['required', 'numeric', 'min:0', 'max:100'],
+            'margin_percent' => ['required', 'numeric', 'min:0', 'max:1000'],
+            'rounding_mode' => ['required', 'in:'.implode(',', PriceCalculator::ROUNDING_MODES)],
+            'update_stock_existing' => ['nullable', 'boolean'],
+            'price_mode_existing' => ['required', 'in:report_only,update'],
+            'add_new_products' => ['nullable', 'boolean'],
+            'new_product_status' => ['required', 'in:draft,active_if_stock'],
+            'set_stock_zero_for_missing' => ['nullable', 'boolean'],
+            'archive_missing_after_days' => ['required', 'integer', 'min:1', 'max:365'],
+            'archive_missing_auto' => ['nullable', 'boolean'],
+            'schedule_enabled' => ['nullable', 'boolean'],
+            'schedule_time_1' => ['required', 'date_format:H:i'],
+            'schedule_time_2' => ['nullable', 'date_format:H:i'],
+        ]);
+
+        $settings = SyncSetting::current();
+        $settings->update([
+            'csv_url' => $data['csv_url'],
+            'supplier_discount_percent' => $data['supplier_discount_percent'],
+            'margin_percent' => $data['margin_percent'],
+            'rounding_mode' => $data['rounding_mode'],
+            'update_stock_existing' => $request->boolean('update_stock_existing'),
+            'price_mode_existing' => $data['price_mode_existing'],
+            'add_new_products' => $request->boolean('add_new_products'),
+            'new_product_status' => $data['new_product_status'],
+            'set_stock_zero_for_missing' => $request->boolean('set_stock_zero_for_missing'),
+            'archive_missing_after_days' => $data['archive_missing_after_days'],
+            'archive_missing_auto' => $request->boolean('archive_missing_auto'),
+            'schedule_enabled' => $request->boolean('schedule_enabled'),
+            'schedule_time_1' => $data['schedule_time_1'],
+            'schedule_time_2' => ($data['schedule_time_2'] ?? null) ?: null,
+        ]);
+
+        return back()->with('status', 'Ustawienia zapisane.');
+    }
+
+    /** Podgląd wyliczenia ceny na żywo (AJAX). */
+    public function previewPrice(Request $request, PriceCalculator $calc): array
+    {
+        $data = $request->validate([
+            'price' => ['required', 'numeric', 'min:0'],
+            'discount' => ['required', 'numeric', 'min:0', 'max:100'],
+            'margin' => ['required', 'numeric', 'min:0', 'max:1000'],
+            'rounding' => ['required', 'in:'.implode(',', PriceCalculator::ROUNDING_MODES)],
+        ]);
+
+        return [
+            'purchase' => $calc->purchasePrice((float) $data['price'], (float) $data['discount']),
+            'shop' => $calc->shopPrice((float) $data['price'], (float) $data['discount'], (float) $data['margin'], $data['rounding']),
+        ];
+    }
+}

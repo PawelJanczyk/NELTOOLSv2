@@ -4,25 +4,38 @@ Czyste repo Laravel 12 zbudowane pod jeden główny proces:
 
 **Songmics CSV → porównanie ze Shopify → aktualizacja stanów/cen → nowe produkty (draft) → raport**
 
-## Stan projektu (etap 1 z MVP)
+## Stan projektu (etap 3 z MVP — panel gotowy)
 
-Zrobione i przetestowane:
-- `app/Services/SongmicsCsvParser.php` — dedykowany parser pliku songmics-product-2b (31 kolumn),
-  walidacja formatu, obsługa BOM, deduplikacja SKU, statusy invalid. Wspólny dla URL i uploadu.
-- `app/Services/PriceCalculator.php` — rabat dostawcy (18%) → marża → zaokrąglenie
-  (none / x.99 / 4.99-9.99 / 9.99 / pełne zł).
-- Migracje: `sync_settings`, `sync_runs`, `sync_products`, `missing_products`.
-- Modele: SyncSetting, SyncRun, SyncProduct, MissingProduct.
-- Testy jednostkowe: `./vendor/bin/phpunit tests/Unit` (17 testów).
+Zrobione i przetestowane (40 testów):
+- **Parser** `SongmicsCsvParser` — 31 kolumn, walidacja, BOM, deduplikacja SKU.
+- **Ceny** `PriceCalculator` — rabat → marża → zaokrąglenie (5 trybów).
+- **Shopify** `ShopifyClient` — GraphQL Admin API 2026-04, paginacja, rate limity, bezpiecznik zapisów.
+- **Matcher** `ProductMatcher` — SKU → Origin SKU → EAN, wykrywanie possible_match (O(n)).
+- **Orkiestracja** `SongmicsSyncService` + komenda `php artisan songmics:sync` + scheduler.
+- **Panel webowy** (Blade, bez builda — działa na czystym PHP):
+  - logowanie admina (ADMIN_EMAIL / ADMIN_PASSWORD),
+  - Dashboard z bannerem trybu (dry-run / live) i statystykami,
+  - Synchronizacja: Uruchom teraz / Test pobrania / Import ręczny CSV,
+  - Ustawienia: URL, rabat, marża, zaokrąglenie (z podglądem ceny na żywo), automat, produkty zniknięte,
+  - Raporty: historia + szczegóły z filtrowaniem po statusie i eksportem CSV.
 
-Zweryfikowane na realnym pliku: 5430 produktów, 0 błędów parsowania.
+Zweryfikowane na realnym pliku: 5430 produktów, e2e dry-run w 7,3 s.
 
 ## Następne etapy
-1. ShopifyClient (GraphQL Admin API 2026-04) — pobranie produktów/wariantów z paginacją.
-2. ProductMatcher — porównanie po SKU → Origin SKU → EAN, wykrywanie possible_match.
-3. SongmicsSyncService + `php artisan songmics:sync` + scheduler.
-4. Panel: ustawienia, Uruchom teraz, raport różnic, historia, eksport CSV.
-5. Zapisy do Shopify (stock dla existing, nowe jako draft) — dopiero po testach dry-run.
+1. `ProductCreator` — realne tworzenie draftów nowych produktów w Shopify (Product Category jako ID taksonomii).
+2. Ekran decyzji dla `possible_match` (to ten sam / dodaj jako nowy / pomiń).
+3. Logika archiwizacji produktów znikniętych po X dniach.
+4. Pierwszy dry-run na żywym sklepie z prawdziwym tokenem (zapisy dalej wyłączone).
+
+## Pierwsze uruchomienie panelu
+```
+composer install
+cp .env.example .env && php artisan key:generate
+touch database/database.sqlite && php artisan migrate
+# ustaw w .env: ADMIN_EMAIL, ADMIN_PASSWORD
+php artisan serve
+```
+Wejdź na http://127.0.0.1:8000/login
 
 ## Zasady bezpieczeństwa (nie łamać!)
 - `SHOPIFY_ENABLE_WRITES=false` dopóki raporty dry-run nie zostaną zatwierdzone.

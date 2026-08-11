@@ -1,7 +1,31 @@
 <?php
 
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\ReportController;
+use App\Http\Controllers\SettingsController;
+use App\Http\Controllers\SyncController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return view('welcome');
+Route::middleware('guest.admin')->group(function () {
+    Route::get('/login', [AuthController::class, 'show'])->name('login');
+    Route::post('/login', [AuthController::class, 'login'])->name('login.attempt');
+});
+
+Route::middleware('admin')->group(function () {
+    Route::get('/', DashboardController::class)->name('dashboard');
+    Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+
+    Route::get('/sync', [SyncController::class, 'index'])->name('sync.index');
+    Route::post('/sync/run', [SyncController::class, 'runNow'])->name('sync.run');
+    Route::post('/sync/upload', [SyncController::class, 'upload'])->name('sync.upload');
+    Route::post('/sync/test', [SyncController::class, 'testDownload'])->name('sync.test');
+
+    Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
+    Route::get('/reports/{run}', [ReportController::class, 'show'])->name('reports.show');
+    Route::get('/reports/{run}/export', [ReportController::class, 'export'])->name('reports.export');
+
+    Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
+    Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');
+    Route::post('/settings/preview-price', [SettingsController::class, 'previewPrice'])->name('settings.preview');
 });
