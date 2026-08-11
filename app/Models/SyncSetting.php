@@ -20,9 +20,11 @@ class SyncSetting extends Model
 
     public static function current(): self
     {
+        // refresh() jest konieczny: po utworzeniu wiersza model w pamięci nie zna
+        // wartości domyślnych z bazy (rabat 18%, marża 30% itd.)
         return static::firstOrCreate(
             ['id' => 1],
             ['csv_url' => config('neltools.songmics.default_csv_url')]
-        );
+        )->refresh();
     }
 }

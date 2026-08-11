@@ -6,3 +6,25 @@ use Illuminate\Support\Facades\Artisan;
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+use App\Models\SyncSetting;
+use Illuminate\Support\Facades\Schedule;
+
+// Automat: co minutę sprawdzamy, czy nadeszła ustawiona godzina synchronizacji.
+// withoutOverlapping chroni przed równoległymi przebiegami.
+Schedule::command('songmics:sync')
+    ->everyMinute()
+    ->withoutOverlapping(120)
+    ->when(function (): bool {
+        try {
+            $s = SyncSetting::current();
+        } catch (\Throwable) {
+            return false; // np. przed migracjami
+        }
+        if (! $s->schedule_enabled) {
+            return false;
+        }
+        $now = now()->format('H:i');
+
+        return $now === $s->schedule_time_1 || ($s->schedule_time_2 && $now === $s->schedule_time_2);
+    });

@@ -1,0 +1,332 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\MissingProduct;
+use App\Models\SyncProduct;
+use App\Models\SyncRun;
+use App\Models\SyncSetting;
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Orkiestracja pełnego procesu synchronizacji:
+ *
+ *   CSV (URL/upload) → parser → pobranie wariantów Shopify → matcher
+ *   → wyliczenie cen → zapis raportu (sync_run + sync_products)
+ *   → wykonanie akcji (tylko gdy SHOPIFY_ENABLE_WRITES=true)
+ *
+ * Ta sama logika dla automatu i ręcznego importu.
+ */
+class SongmicsSyncService
+{
+    public function __construct(
+        private readonly SongmicsCsvParser $parser,
+        private readonly PriceCalculator $calculator,
+        private readonly ShopifyClient $shopify,
+        private readonly ProductMatcher $matcher,
+    ) {
+    }
+
+    /** Pobiera CSV z URL do pliku tymczasowego i uruchamia synchronizację. */
+    public function syncFromUrl(?string $url = null, ?callable $log = null): SyncRun
+    {
+        $settings = SyncSetting::current();
+        $url = $url ?: ($settings->csv_url ?: config('neltools.songmics.default_csv_url'));
+
+        $log && $log("Pobieranie CSV: {$url}");
+        $path = $this->downloadCsv($url);
+
+        try {
+            return $this->sync($path, 'url', $url, $log);
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    /** Uruchamia synchronizację z lokalnego pliku (ręczny upload). */
+    public function syncFromFile(string $path, string $originalName, ?callable $log = null): SyncRun
+    {
+        return $this->sync($path, 'upload', $originalName, $log);
+    }
+
+    /** Test pobrania pliku bez uruchamiania synchronizacji. */
+    public function testDownload(?string $url = null): array
+    {
+        $settings = SyncSetting::current();
+        $url = $url ?: ($settings->csv_url ?: config('neltools.songmics.default_csv_url'));
+
+        $path = $this->downloadCsv($url);
+        try {
+            $result = $this->parser->parseFile($path);
+
+            return [
+                'ok' => true,
+                'url' => $url,
+                'size_bytes' => filesize($path),
+                'products' => count($result['products']),
+                'warnings' => count($result['warnings']),
+            ];
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    private function sync(string $csvPath, string $sourceType, string $sourceReference, ?callable $log = null): SyncRun
+    {
+        $settings = SyncSetting::current();
+        $dryRun = ! $this->shopify->writesEnabled();
+
+        $run = SyncRun::create([
+            'source_type' => $sourceType,
+            'source_reference' => $sourceReference,
+            'status' => 'running',
+            'dry_run' => $dryRun,
+            'started_at' => now(),
+            'settings_snapshot' => $settings->only([
+                'supplier_discount_percent', 'margin_percent', 'rounding_mode',
+                'update_stock_existing', 'price_mode_existing', 'add_new_products',
+                'new_product_status', 'set_stock_zero_for_missing',
+            ]),
+        ]);
+
+        try {
+            // 1. Parsowanie CSV
+            $log && $log('Parsowanie CSV…');
+            $parsed = $this->parser->parseFile($csvPath);
+            $csvProducts = $parsed['products'];
+            $run->update(['csv_total' => count($csvProducts)]);
+            $log && $log('Produktów w CSV: '.count($csvProducts).', ostrzeżeń: '.count($parsed['warnings']));
+
+            // 2. Pobranie wariantów z Shopify
+            $log && $log('Pobieranie produktów z Shopify…');
+            $variants = $this->shopify->fetchAllVariants(function (int $page, int $total) use ($log): void {
+                $log && $log("  strona {$page}, wariantów łącznie: {$total}");
+            });
+            $log && $log('Wariantów w Shopify: '.count($variants));
+
+            // 3. Porównanie
+            $log && $log('Porównywanie…');
+            $matchResult = $this->matcher->match($csvProducts, $variants);
+
+            // 4. Wyliczenie cen + zapis raportu + wyznaczenie akcji
+            $log && $log('Wyliczanie cen i budowanie raportu…');
+            $counters = ['stock_updated' => 0, 'price_changed' => 0, 'created' => 0, 'set_stock_zero' => 0, 'errors' => 0];
+
+            foreach ($matchResult['matched'] as $item) {
+                $this->processMatchedProduct($run, $settings, $item, $dryRun, $counters);
+            }
+
+            // 5. Produkty zniknięte z CSV
+            foreach ($matchResult['missing_from_csv'] as $variant) {
+                $this->processMissingProduct($run, $settings, $variant, $dryRun, $counters);
+            }
+
+            $run->update([
+                'count_stock_updated' => $counters['stock_updated'],
+                'count_price_changed' => $counters['price_changed'],
+                'count_created' => $counters['created'],
+                'count_set_stock_zero' => $counters['set_stock_zero'],
+                'status' => 'completed',
+                'finished_at' => now(),
+            ]);
+            $run->refreshCounters();
+
+            $log && $log($dryRun
+                ? 'DRY-RUN zakończony — żadne zmiany NIE zostały wysłane do Shopify.'
+                : 'Synchronizacja zakończona.');
+
+            return $run->refresh();
+        } catch (Throwable $e) {
+            $run->update([
+                'status' => 'failed',
+                'error_message' => $e->getMessage(),
+                'finished_at' => now(),
+            ]);
+            throw $e;
+        }
+    }
+
+    private function processMatchedProduct(SyncRun $run, SyncSetting $settings, array $item, bool $dryRun, array &$counters): void
+    {
+        $variant = $item['shopify_variant'] ?? null;
+        $price = $item['price'] ?? null;
+
+        $purchase = $price !== null ? $this->calculator->purchasePrice($price, $settings->supplier_discount_percent) : null;
+        $shopPrice = $price !== null ? $this->calculator->shopPrice(
+            $price,
+            $settings->supplier_discount_percent,
+            $settings->margin_percent,
+            $settings->rounding_mode,
+        ) : null;
+
+        $status = $item['comparison_status'];
+        $action = 'none';
+        $error = null;
+        $executed = false;
+        $stockAfter = null;
+        $priceAfter = null;
+
+        // Wyznaczenie akcji
+        if ($status === 'existing') {
+            $stockDiffers = $variant['inventory_quantity'] !== $item['stock'];
+            $priceDiffers = $shopPrice !== null && $variant['price'] !== null
+                && abs($variant['price'] - $shopPrice) >= 0.01;
+
+            if ($settings->update_stock_existing && $stockDiffers) {
+                $action = 'update_stock';
+            }
+            if ($settings->price_mode_existing === 'update' && $priceDiffers) {
+                $action = $action === 'update_stock' ? 'update_stock_and_price' : 'update_price';
+            }
+            if ($priceDiffers) {
+                $counters['price_changed']++; // raportujemy różnicę ceny zawsze
+            }
+        } elseif ($status === 'new' || $status === 'no_stock') {
+            if ($settings->add_new_products) {
+                $action = 'create_draft'; // etap 1: zawsze draft (bezpieczny start)
+            }
+        } elseif ($status === 'possible_match') {
+            $action = 'needs_decision';
+        }
+
+        // Wykonanie (tylko realny tryb; create_draft w etapie 3)
+        if (! $dryRun) {
+            try {
+                if (in_array($action, ['update_stock', 'update_stock_and_price'], true) && $variant['inventory_item_id']) {
+                    $this->shopify->setInventoryQuantity($variant['inventory_item_id'], $item['stock']);
+                    $stockAfter = $item['stock'];
+                    $counters['stock_updated']++;
+                    $executed = true;
+                }
+                if (in_array($action, ['update_price', 'update_stock_and_price'], true)) {
+                    $this->shopify->updateVariantPrice($variant['product_id'], $variant['variant_id'], $shopPrice);
+                    $priceAfter = $shopPrice;
+                    $executed = true;
+                }
+                // create_draft celowo NIE jest tu jeszcze wykonywane — najpierw
+                // zatwierdzenie raportów dry-run (etap 3 doda ProductCreator).
+            } catch (Throwable $e) {
+                $error = $e->getMessage();
+                $counters['errors']++;
+            }
+        } else {
+            // dry-run: pokazujemy w raporcie co BY się stało
+            if (in_array($action, ['update_stock', 'update_stock_and_price'], true)) {
+                $stockAfter = $item['stock'];
+                $counters['stock_updated']++;
+            }
+            if (in_array($action, ['update_price', 'update_stock_and_price'], true)) {
+                $priceAfter = $shopPrice;
+            }
+            if ($action === 'create_draft') {
+                $counters['created']++;
+            }
+        }
+
+        SyncProduct::create([
+            'sync_run_id' => $run->id,
+            'sku' => $item['sku'],
+            'origin_sku' => $item['origin_sku'] ?? null,
+            'ean' => $item['ean'] ?? null,
+            'brand' => $item['brand'] ?? null,
+            'category' => $item['category'] ?? null,
+            'title' => $item['title'] ?? null,
+            'csv_price' => $price,
+            'purchase_price' => $purchase,
+            'shop_price' => $shopPrice,
+            'csv_stock' => $item['stock'] ?? null,
+            'shopify_stock_before' => $variant['inventory_quantity'] ?? null,
+            'shopify_stock_after' => $stockAfter,
+            'shopify_price_before' => $variant['price'] ?? null,
+            'shopify_price_after' => $priceAfter,
+            'comparison_status' => $status,
+            'match_method' => $item['match_method'],
+            'shopify_product_id' => $variant['product_id'] ?? null,
+            'shopify_variant_id' => $variant['variant_id'] ?? null,
+            'shopify_inventory_item_id' => $variant['inventory_item_id'] ?? null,
+            'action' => $action,
+            'executed' => $executed,
+            'error_message' => $error,
+            'image_urls' => $item['images'] ?? [],
+        ]);
+    }
+
+    private function processMissingProduct(SyncRun $run, SyncSetting $settings, array $variant, bool $dryRun, array &$counters): void
+    {
+        $sku = $variant['sku'];
+        $action = 'none';
+        $executed = false;
+        $error = null;
+        $stockAfter = null;
+
+        $tracker = MissingProduct::firstOrCreate(
+            ['sku' => $sku],
+            [
+                'shopify_product_id' => $variant['product_id'],
+                'first_missing_date' => today(),
+                'last_missing_date' => today(),
+            ],
+        );
+        $tracker->update(['last_missing_date' => today()]);
+
+        $needsZeroing = $settings->set_stock_zero_for_missing
+            && ! $tracker->stock_zeroed
+            && ($variant['inventory_quantity'] ?? 0) > 0;
+
+        if ($needsZeroing) {
+            $action = 'set_stock_zero';
+            if (! $dryRun) {
+                try {
+                    if ($variant['inventory_item_id']) {
+                        $this->shopify->setInventoryQuantity($variant['inventory_item_id'], 0);
+                        $tracker->update(['stock_zeroed' => true]);
+                        $stockAfter = 0;
+                        $executed = true;
+                        $counters['set_stock_zero']++;
+                    }
+                } catch (Throwable $e) {
+                    $error = $e->getMessage();
+                    $counters['errors']++;
+                }
+            } else {
+                $stockAfter = 0;
+                $counters['set_stock_zero']++;
+            }
+        }
+
+        SyncProduct::create([
+            'sync_run_id' => $run->id,
+            'sku' => $sku,
+            'ean' => $variant['barcode'] ?? null,
+            'title' => $variant['product_title'] ?? null,
+            'shopify_stock_before' => $variant['inventory_quantity'] ?? null,
+            'shopify_stock_after' => $stockAfter,
+            'shopify_price_before' => $variant['price'] ?? null,
+            'comparison_status' => 'missing_from_csv',
+            'shopify_product_id' => $variant['product_id'],
+            'shopify_variant_id' => $variant['variant_id'],
+            'shopify_inventory_item_id' => $variant['inventory_item_id'] ?? null,
+            'action' => $action,
+            'executed' => $executed,
+            'error_message' => $error,
+        ]);
+    }
+
+    private function downloadCsv(string $url): string
+    {
+        $response = Http::timeout((int) config('neltools.songmics.download_timeout', 120))
+            ->retry(2, 3000)
+            ->get($url);
+
+        if ($response->failed()) {
+            throw new RuntimeException("Nie udało się pobrać CSV (HTTP {$response->status()}) z: {$url}");
+        }
+
+        $path = tempnam(sys_get_temp_dir(), 'songmics_');
+        file_put_contents($path, $response->body());
+
+        return $path;
+    }
+}
