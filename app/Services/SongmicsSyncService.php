@@ -26,6 +26,7 @@ class SongmicsSyncService
         private readonly PriceCalculator $calculator,
         private readonly ShopifyClient $shopify,
         private readonly ProductMatcher $matcher,
+        private readonly ProductContentBuilder $contentBuilder,
     ) {
     }
 
@@ -106,16 +107,23 @@ class SongmicsSyncService
             });
             $log && $log('Wariantów w Shopify: '.count($variants));
 
-            // 3. Porównanie
+            // 3. Porównanie (z pominięciem obcych dostawców, np. vidaXL)
             $log && $log('Porównywanie…');
-            $matchResult = $this->matcher->match($csvProducts, $variants);
+            $excludedVendors = $settings->excludedVendorsNormalized();
+            $matchResult = $this->matcher->match($csvProducts, $variants, $excludedVendors);
+            if (($matchResult['excluded_count'] ?? 0) > 0) {
+                $log && $log('Pominięto wariantów obcych dostawców ('.implode(', ', $excludedVendors).'): '.$matchResult['excluded_count']);
+            }
 
             // 4. Wyliczenie cen + zapis raportu + wyznaczenie akcji
             $log && $log('Wyliczanie cen i budowanie raportu…');
-            $counters = ['stock_updated' => 0, 'price_changed' => 0, 'created' => 0, 'set_stock_zero' => 0, 'errors' => 0];
+            $counters = ['stock_updated' => 0, 'price_changed' => 0, 'created' => 0, 'set_stock_zero' => 0, 'errors' => 0, 'create_limit_reached' => 0];
 
             foreach ($matchResult['matched'] as $item) {
                 $this->processMatchedProduct($run, $settings, $item, $dryRun, $counters);
+            }
+            if (($counters['create_limit_reached'] ?? 0) > 0) {
+                $log && $log('Limit tworzenia produktów na przebieg osiągnięty ('.$settings->max_new_products_per_run.') — pozostałe oznaczone jako oczekujące.');
             }
 
             // 5. Produkty zniknięte z CSV
@@ -185,13 +193,21 @@ class SongmicsSyncService
             }
         } elseif ($status === 'new' || $status === 'no_stock') {
             if ($settings->add_new_products) {
-                $action = 'create_draft'; // etap 1: zawsze draft (bezpieczny start)
+                $limit = (int) $settings->max_new_products_per_run;
+                if ($limit > 0 && $counters['created'] >= $limit) {
+                    // Osiągnięto limit tworzenia na ten przebieg — oznacz jako oczekujący.
+                    $action = 'create_pending';
+                    $counters['create_limit_reached']++;
+                } else {
+                    $content = $this->contentBuilder->build($item, $settings);
+                    $action = strtolower($content['status']) === 'active' ? 'create_active' : 'create_draft';
+                }
             }
         } elseif ($status === 'possible_match') {
             $action = 'needs_decision';
         }
 
-        // Wykonanie (tylko realny tryb; create_draft w etapie 3)
+        // Wykonanie (tylko realny tryb)
         if (! $dryRun) {
             try {
                 if (in_array($action, ['update_stock', 'update_stock_and_price'], true) && $variant['inventory_item_id']) {
@@ -205,8 +221,31 @@ class SongmicsSyncService
                     $priceAfter = $shopPrice;
                     $executed = true;
                 }
-                // create_draft celowo NIE jest tu jeszcze wykonywane — najpierw
-                // zatwierdzenie raportów dry-run (etap 3 doda ProductCreator).
+                if (in_array($action, ['create_draft', 'create_active'], true)) {
+                    $content = $this->contentBuilder->build($item, $settings);
+                    $created = $this->shopify->createProduct([
+                        'title' => $content['title'],
+                        'body_html' => $content['body_html'],
+                        'vendor' => 'NELHOME.pl',
+                        'product_type' => $content['product_type'],
+                        'tags' => $content['tags'],
+                        'status' => $content['status'],
+                        'sku' => $item['sku'],
+                        'barcode' => $item['ean'] ?? null,
+                        'price' => $shopPrice ?? 0.0,
+                        'compare_at_price' => null,
+                        'inventory' => (int) ($item['stock'] ?? 0),
+                        'images' => $item['images'] ?? [],
+                        'category_id' => null, // mapowanie taksonomii = osobny etap
+                    ]);
+                    $item['shopify_variant'] = [
+                        'product_id' => $created['product_id'],
+                        'variant_id' => $created['variant_id'],
+                    ];
+                    $variant = $item['shopify_variant'];
+                    $counters['created']++;
+                    $executed = true;
+                }
             } catch (Throwable $e) {
                 $error = $e->getMessage();
                 $counters['errors']++;
@@ -220,11 +259,10 @@ class SongmicsSyncService
             if (in_array($action, ['update_price', 'update_stock_and_price'], true)) {
                 $priceAfter = $shopPrice;
             }
-            if ($action === 'create_draft') {
+            if (in_array($action, ['create_draft', 'create_active'], true)) {
                 $counters['created']++;
             }
         }
-
         SyncProduct::create([
             'sync_run_id' => $run->id,
             'sku' => $item['sku'],

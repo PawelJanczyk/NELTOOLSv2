@@ -27,6 +27,7 @@ class SettingsController extends Controller
     {
         $data = $request->validate([
             'csv_url' => ['required', 'url'],
+            'excluded_vendors' => ['nullable', 'string', 'max:500'],
             'supplier_discount_percent' => ['required', 'numeric', 'min:0', 'max:100'],
             'margin_percent' => ['required', 'numeric', 'min:0', 'max:1000'],
             'rounding_mode' => ['required', 'in:'.implode(',', PriceCalculator::ROUNDING_MODES)],
@@ -34,6 +35,7 @@ class SettingsController extends Controller
             'price_mode_existing' => ['required', 'in:report_only,update'],
             'add_new_products' => ['nullable', 'boolean'],
             'new_product_status' => ['required', 'in:draft,active_if_stock'],
+            'max_new_products_per_run' => ['required', 'integer', 'min:0', 'max:100000'],
             'set_stock_zero_for_missing' => ['nullable', 'boolean'],
             'archive_missing_after_days' => ['required', 'integer', 'min:1', 'max:365'],
             'archive_missing_auto' => ['nullable', 'boolean'],
@@ -45,6 +47,7 @@ class SettingsController extends Controller
         $settings = SyncSetting::current();
         $settings->update([
             'csv_url' => $data['csv_url'],
+            'excluded_vendors' => $data['excluded_vendors'] ?? '',
             'supplier_discount_percent' => $data['supplier_discount_percent'],
             'margin_percent' => $data['margin_percent'],
             'rounding_mode' => $data['rounding_mode'],
@@ -52,6 +55,7 @@ class SettingsController extends Controller
             'price_mode_existing' => $data['price_mode_existing'],
             'add_new_products' => $request->boolean('add_new_products'),
             'new_product_status' => $data['new_product_status'],
+            'max_new_products_per_run' => $data['max_new_products_per_run'],
             'set_stock_zero_for_missing' => $request->boolean('set_stock_zero_for_missing'),
             'archive_missing_after_days' => $data['archive_missing_after_days'],
             'archive_missing_auto' => $request->boolean('archive_missing_auto'),

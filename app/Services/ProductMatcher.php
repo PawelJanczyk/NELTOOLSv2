@@ -21,10 +21,27 @@ class ProductMatcher
     /**
      * @param array<int, array<string, mixed>> $csvProducts  wynik SongmicsCsvParser
      * @param array<int, array<string, mixed>> $shopifyVariants  wynik ShopifyClient::fetchAllVariants
-     * @return array{matched: array<int, array<string, mixed>>, missing_from_csv: array<int, array<string, mixed>>}
+     * @param array<int, string> $excludedVendors  dostawcy do pominięcia (lowercase), np. ['vidaxl']
+     * @return array{matched: array<int, array<string, mixed>>, missing_from_csv: array<int, array<string, mixed>>, excluded_count: int}
      */
-    public function match(array $csvProducts, array $shopifyVariants): array
+    public function match(array $csvProducts, array $shopifyVariants, array $excludedVendors = []): array
     {
+        // Produkty obcych dostawców (np. vidaXL) całkowicie odfiltrowujemy —
+        // nie biorą udziału ani w dopasowaniu, ani w wykrywaniu "zniknionych".
+        $excludedCount = 0;
+        if ($excludedVendors !== []) {
+            $filtered = [];
+            foreach ($shopifyVariants as $variant) {
+                $vendor = strtolower(trim((string) ($variant['vendor'] ?? '')));
+                if ($vendor !== '' && in_array($vendor, $excludedVendors, true)) {
+                    $excludedCount++;
+                    continue;
+                }
+                $filtered[] = $variant;
+            }
+            $shopifyVariants = $filtered;
+        }
+
         // Indeksy Shopify: SKU → wariant, EAN → wariant (pierwsze wystąpienie wygrywa)
         $bySku = [];
         $byEan = [];
@@ -116,7 +133,7 @@ class ProductMatcher
             }
         }
 
-        return ['matched' => $matched, 'missing_from_csv' => $missingFromCsv];
+        return ['matched' => $matched, 'missing_from_csv' => $missingFromCsv, 'excluded_count' => $excludedCount];
     }
 
     private function normalizeSku(?string $sku): ?string

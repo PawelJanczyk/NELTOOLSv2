@@ -14,6 +14,14 @@
             <label>URL pliku CSV Songmics</label>
             <input type="url" name="csv_url" value="{{ old('csv_url', $settings->csv_url) }}" required>
         </div>
+        <div class="field">
+            <label>Pomijani dostawcy (Vendor w Shopify) — oddziel przecinkami</label>
+            <input type="text" name="excluded_vendors" value="{{ old('excluded_vendors', $settings->excluded_vendors) }}" placeholder="vidaXL">
+            <p class="muted" style="font-size:13px;margin:6px 0 0">
+                Produkty tych dostawców są całkowicie pomijane — nie są aktualizowane ani zerowane.
+                Dopasowanie ignoruje wielkość liter. vidaXL ma osobną automatyzację, więc trzymamy go tutaj.
+            </p>
+        </div>
     </div>
 
     <div class="panel">
@@ -78,8 +86,13 @@
                     <label>Status nowych produktów</label>
                     <select name="new_product_status">
                         <option value="draft" @selected($settings->new_product_status==='draft')>draft (zawsze — bezpieczny start)</option>
-                        <option value="active_if_stock" @selected($settings->new_product_status==='active_if_stock')>active jeśli Stock > 0</option>
+                        <option value="active_if_stock" @selected($settings->new_product_status==='active_if_stock')>active jeśli gotowy (zdjęcie+cena+kategoria+stock>0)</option>
                     </select>
+                </div>
+                <div class="field">
+                    <label>Limit nowych produktów na przebieg (0 = bez limitu)</label>
+                    <input type="number" name="max_new_products_per_run" value="{{ old('max_new_products_per_run', $settings->max_new_products_per_run) }}">
+                    <p class="muted" style="font-size:13px;margin:6px 0 0">Ustaw np. 5, żeby bezpiecznie przetestować pierwszą partię. Reszta poczeka na kolejny przebieg.</p>
                 </div>
             </div>
         </div>

@@ -54,7 +54,7 @@ class ShopifyClient
               inventoryQuantity
               title
               inventoryItem { id }
-              product { id title status handle }
+              product { id title status handle vendor }
             }
           }
         }
@@ -86,6 +86,7 @@ class ShopifyClient
                     'product_title' => $node['product']['title'] ?? '',
                     'status' => $node['product']['status'] ?? 'UNKNOWN',
                     'handle' => $node['product']['handle'] ?? '',
+                    'vendor' => $node['product']['vendor'] ?? '',
                 ];
             }
 
@@ -183,11 +184,16 @@ class ShopifyClient
         $attempts = 0;
         do {
             $attempts++;
+            $payload = ['query' => $query];
+            if ($variables !== []) {
+                $payload['variables'] = $variables;
+            }
+
             /** @var Response $response */
             $response = Http::withHeaders([
                 'X-Shopify-Access-Token' => config('neltools.shopify.admin_access_token'),
                 'Content-Type' => 'application/json',
-            ])->timeout(60)->post($url, ['query' => $query, 'variables' => $variables]);
+            ])->timeout(60)->post($url, $payload);
 
             if ($response->status() === 429 && $attempts < 5) {
                 sleep((int) ($response->header('Retry-After') ?: 2));
@@ -218,6 +224,101 @@ class ShopifyClient
         }
 
         return $json['data'] ?? [];
+    }
+
+    /**
+     * Tworzy nowy produkt w Shopify wraz z wariantem, ceną, stanem, zdjęciami i statusem.
+     *
+     * @param array{
+     *   title: string, body_html: ?string, vendor: ?string, product_type: ?string,
+     *   tags: array<int,string>, status: string, sku: string, barcode: ?string,
+     *   price: float, compare_at_price: ?float, inventory: int, images: array<int,string>,
+     *   category_id: ?string
+     * } $data
+     * @return array{product_id: string, variant_id: string, handle: string}
+     */
+    public function createProduct(array $data): array
+    {
+        $this->guardWrites();
+
+        $locationId = config('neltools.shopify.location_id');
+        if (! $locationId) {
+            throw new RuntimeException('Brak SHOPIFY_LOCATION_ID — nie można ustawić stanu nowego produktu.');
+        }
+
+        $mutation = <<<'GQL'
+        mutation createProduct($input: ProductSetInput!) {
+          productSet(synchronous: true, input: $input) {
+            product { id handle variants(first: 1) { nodes { id } } }
+            userErrors { field message }
+          }
+        }
+        GQL;
+
+        $productInput = [
+            'title' => $data['title'],
+            'status' => strtoupper($data['status']), // ACTIVE | DRAFT
+            'productOptions' => [[
+                'name' => 'Title',
+                'values' => [['name' => 'Default Title']],
+            ]],
+            'variants' => [[
+                'optionValues' => [['optionName' => 'Title', 'name' => 'Default Title']],
+                'sku' => $data['sku'],
+                'price' => number_format($data['price'], 2, '.', ''),
+                'barcode' => $data['barcode'] ?: null,
+                'inventoryItem' => ['tracked' => true],
+                'inventoryQuantities' => [[
+                    'locationId' => $locationId,
+                    'name' => 'available',
+                    'quantity' => max(0, (int) $data['inventory']),
+                ]],
+            ]],
+        ];
+
+        if (($data['body_html'] ?? null) !== null && $data['body_html'] !== '') {
+            $productInput['descriptionHtml'] = $data['body_html'];
+        }
+        if (($data['vendor'] ?? null)) {
+            $productInput['vendor'] = $data['vendor'];
+        }
+        if (($data['product_type'] ?? null)) {
+            $productInput['productType'] = $data['product_type'];
+        }
+        if (($data['tags'] ?? []) !== []) {
+            $productInput['tags'] = $data['tags'];
+        }
+        if (($data['compare_at_price'] ?? null) !== null) {
+            $productInput['variants'][0]['compareAtPrice'] = number_format($data['compare_at_price'], 2, '.', '');
+        }
+        if (($data['category_id'] ?? null)) {
+            // Product Category jako ID taksonomii Shopify (np. "gid://shopify/TaxonomyCategory/hg-10-16")
+            $productInput['category'] = $data['category_id'];
+        }
+        if (($data['images'] ?? []) !== []) {
+            $productInput['files'] = array_map(
+                static fn (string $url) => ['originalSource' => $url, 'contentType' => 'IMAGE'],
+                array_slice($data['images'], 0, 12),
+            );
+        }
+
+        $result = $this->graphql($mutation, ['input' => $productInput]);
+
+        $errors = $result['productSet']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors: '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+
+        $product = $result['productSet']['product'] ?? null;
+        if ($product === null) {
+            throw new RuntimeException('Shopify nie zwróciło utworzonego produktu.');
+        }
+
+        return [
+            'product_id' => $product['id'],
+            'variant_id' => $product['variants']['nodes'][0]['id'] ?? '',
+            'handle' => $product['handle'] ?? '',
+        ];
     }
 
     private function guardWrites(): void

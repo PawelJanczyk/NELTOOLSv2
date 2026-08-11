@@ -19,3 +19,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions) {
         //
     })->create();
+
+// Wycisza ostrzeżenia PHP 8.5 "Deprecated" (np. PDO::MYSQL_ATTR_SSL_CA), które
+// zaśmiecają stronę lokalnie. Nie dotyczą serwera (PHP 8.2). Błędy i tak są logowane.
+error_reporting(error_reporting() & ~E_DEPRECATED);

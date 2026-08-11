@@ -66,6 +66,7 @@ class PanelTest extends TestCase
             'rounding_mode' => 'ending_099',
             'price_mode_existing' => 'report_only',
             'new_product_status' => 'draft',
+            'max_new_products_per_run' => 0,
             'archive_missing_after_days' => 7,
             'schedule_time_1' => '06:00',
             'update_stock_existing' => '1',

@@ -27,4 +27,19 @@ class SyncSetting extends Model
             ['csv_url' => config('neltools.songmics.default_csv_url')]
         )->refresh();
     }
+
+    /**
+     * Lista dostawców do pominięcia, znormalizowana (lowercase, bez spacji).
+     * @return array<int, string>
+     */
+    public function excludedVendorsNormalized(): array
+    {
+        $raw = (string) ($this->excluded_vendors ?? '');
+        $parts = preg_split('/[,;\n]+/', $raw) ?: [];
+
+        return array_values(array_filter(array_map(
+            static fn ($v) => strtolower(trim($v)),
+            $parts
+        )));
+    }
 }

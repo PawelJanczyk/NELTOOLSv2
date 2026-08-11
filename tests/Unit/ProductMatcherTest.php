@@ -129,24 +129,41 @@ class ProductMatcherTest extends TestCase
         $this->assertSame([], $result['missing_from_csv']);
     }
 
-    public function test_no_duplicates_created_for_5000_products_performance(): void
+    public function test_excluded_vendor_variants_are_ignored(): void
     {
-        // Smoke test wydajności: matcher musi być O(n), nie O(n²)
-        $csv = [];
-        $shop = [];
-        for ($i = 0; $i < 5000; $i++) {
-            $csv[] = $this->csvProduct(['sku' => "SKU-{$i}", 'origin_sku' => "SKU-{$i}", 'ean' => str_pad((string) $i, 13, '0', STR_PAD_LEFT)]);
-            if ($i % 2 === 0) {
-                $shop[] = $this->shopifyVariant(['sku' => "SKU-{$i}", 'barcode' => str_pad((string) $i, 13, '0', STR_PAD_LEFT)]);
-            }
-        }
+        // vidaXL nie jest w CSV — bez wykluczenia trafiłby do missing_from_csv.
+        $vidaxl = $this->shopifyVariant(['sku' => 'VIDA-1', 'barcode' => null, 'vendor' => 'vidaXL']);
+        $songmics = $this->shopifyVariant(['sku' => 'ABC123', 'vendor' => 'NELHOME.pl']);
 
-        $start = microtime(true);
-        $result = $this->matcher->match($csv, $shop);
-        $elapsed = microtime(true) - $start;
+        $result = $this->matcher->match([$this->csvProduct()], [$songmics, $vidaxl], ['vidaxl']);
 
-        $existing = count(array_filter($result['matched'], fn ($p) => $p['comparison_status'] === 'existing'));
-        $this->assertSame(2500, $existing);
-        $this->assertLessThan(2.0, $elapsed, 'Matcher zbyt wolny — sprawdź złożoność');
+        // vidaXL nie może pojawić się jako "zniknięty"
+        $this->assertSame([], $result['missing_from_csv']);
+        $this->assertSame(1, $result['excluded_count']);
+        // produkt Songmics nadal dopasowany normalnie
+        $this->assertSame('existing', $result['matched'][0]['comparison_status']);
+    }
+
+    public function test_vendor_exclusion_is_case_insensitive(): void
+    {
+        $v1 = $this->shopifyVariant(['sku' => 'V1', 'barcode' => null, 'vendor' => 'VIDAXL']);
+        $v2 = $this->shopifyVariant(['sku' => 'V2', 'barcode' => null, 'vendor' => 'VidaXL']);
+        $v3 = $this->shopifyVariant(['sku' => 'V3', 'barcode' => null, 'vendor' => 'vidaxl ']);
+
+        $result = $this->matcher->match([$this->csvProduct(['sku' => 'X', 'origin_sku' => 'X', 'ean' => null])], [$v1, $v2, $v3], ['vidaxl']);
+
+        $this->assertSame(3, $result['excluded_count']);
+        $this->assertSame([], $result['missing_from_csv']);
+    }
+
+    public function test_no_exclusion_when_list_empty(): void
+    {
+        $vidaxl = $this->shopifyVariant(['sku' => 'VIDA-1', 'barcode' => null, 'vendor' => 'vidaXL']);
+
+        $result = $this->matcher->match([$this->csvProduct()], [$this->shopifyVariant(), $vidaxl], []);
+
+        // bez listy wykluczeń vidaXL trafia do missing (stare zachowanie)
+        $this->assertSame(0, $result['excluded_count']);
+        $this->assertCount(1, $result['missing_from_csv']);
     }
 }

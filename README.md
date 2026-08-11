@@ -4,38 +4,26 @@ Czyste repo Laravel 12 zbudowane pod jeden główny proces:
 
 **Songmics CSV → porównanie ze Shopify → aktualizacja stanów/cen → nowe produkty (draft) → raport**
 
-## Stan projektu (etap 3 z MVP — panel gotowy)
+## Stan projektu (etap 4 — tworzenie produktów)
 
-Zrobione i przetestowane (40 testów):
-- **Parser** `SongmicsCsvParser` — 31 kolumn, walidacja, BOM, deduplikacja SKU.
-- **Ceny** `PriceCalculator` — rabat → marża → zaokrąglenie (5 trybów).
-- **Shopify** `ShopifyClient` — GraphQL Admin API 2026-04, paginacja, rate limity, bezpiecznik zapisów.
-- **Matcher** `ProductMatcher` — SKU → Origin SKU → EAN, wykrywanie possible_match (O(n)).
-- **Orkiestracja** `SongmicsSyncService` + komenda `php artisan songmics:sync` + scheduler.
-- **Panel webowy** (Blade, bez builda — działa na czystym PHP):
-  - logowanie admina (ADMIN_EMAIL / ADMIN_PASSWORD),
-  - Dashboard z bannerem trybu (dry-run / live) i statystykami,
-  - Synchronizacja: Uruchom teraz / Test pobrania / Import ręczny CSV,
-  - Ustawienia: URL, rabat, marża, zaokrąglenie (z podglądem ceny na żywo), automat, produkty zniknięte,
-  - Raporty: historia + szczegóły z filtrowaniem po statusie i eksportem CSV.
+Zrobione i przetestowane (52 testy):
+- Parser, kalkulator cen, ShopifyClient (GraphQL), matcher z filtrem dostawcy (vidaXL pomijany).
+- **ProductContentBuilder** — buduje tytuł (czyszczenie z SKU/marki/sztucznych kolorów),
+  opis z doklejoną marką NELHOME.pl, tagi z kategorii. Reguła „gotowy do publikacji"
+  (zdjęcie + cena + kategoria + stock>0 → active; brak czegoś → draft).
+- **ShopifyClient::createProduct** — realne tworzenie produktu (wariant, cena, stan, zdjęcia, status).
+- **Limit tworzenia na przebieg** — bezpieczny test pierwszej partii (np. 5 szt.).
+- Panel: pełny (dashboard, synchronizacja, ustawienia, raporty, eksport CSV).
+- Bezpiecznik zapisów: `SHOPIFY_ENABLE_WRITES` — dry-run dopóki false.
 
-Zweryfikowane na realnym pliku: 5430 produktów, e2e dry-run w 7,3 s.
+Zweryfikowane na żywym sklepie NELHOME.pl (dry-run): 5430 w CSV, 2073 vidaXL pominięte,
+1126 missing, 1356 existing, 4074 do dodania.
 
-## Następne etapy
-1. `ProductCreator` — realne tworzenie draftów nowych produktów w Shopify (Product Category jako ID taksonomii).
-2. Ekran decyzji dla `possible_match` (to ten sam / dodaj jako nowy / pomiń).
-3. Logika archiwizacji produktów znikniętych po X dniach.
-4. Pierwszy dry-run na żywym sklepie z prawdziwym tokenem (zapisy dalej wyłączone).
-
-## Pierwsze uruchomienie panelu
-```
-composer install
-cp .env.example .env && php artisan key:generate
-touch database/database.sqlite && php artisan migrate
-# ustaw w .env: ADMIN_EMAIL, ADMIN_PASSWORD
-php artisan serve
-```
-Wejdź na http://127.0.0.1:8000/login
+## Następny etap (5)
+- Warstwa AI (GPT-4.1 mini): przełączniki tytuły/opisy ON/OFF, wyliczanie kosztu przed
+  uruchomieniem, tryb testowy na kilku produktach.
+- Mapowanie kategorii Songmics → taksonomia Shopify (ID typu hg-...).
+- Ekran decyzji dla possible_match.
 
 ## Zasady bezpieczeństwa (nie łamać!)
 - `SHOPIFY_ENABLE_WRITES=false` dopóki raporty dry-run nie zostaną zatwierdzone.

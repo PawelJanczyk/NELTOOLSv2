@@ -1,6 +1,10 @@
 #!/usr/bin/env php
 <?php
 
+// Wycisza ostrzezenia PHP 8.5 (Deprecated: PDO::MYSQL_ATTR_SSL_CA) na lokalnym Macu.
+// Serwer (PHP 8.2) tego nie generuje. Bledy inne niz Deprecated dzialaja normalnie.
+error_reporting(E_ALL & ~E_DEPRECATED);
+
 use Illuminate\Foundation\Application;
 use Symfony\Component\Console\Input\ArgvInput;
 
