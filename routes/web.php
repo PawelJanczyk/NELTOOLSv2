@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\PriceApprovalController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\SyncController;
@@ -24,6 +25,12 @@ Route::middleware('admin')->group(function () {
     Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
     Route::get('/reports/{run}', [ReportController::class, 'show'])->name('reports.show');
     Route::get('/reports/{run}/export', [ReportController::class, 'export'])->name('reports.export');
+
+    // Ceny do zatwierdzenia
+    Route::get('/prices', [PriceApprovalController::class, 'index'])->name('prices.index');
+    Route::post('/prices/approve-all', [PriceApprovalController::class, 'approveAll'])->name('prices.approveAll');
+    Route::post('/prices/{priceApproval}/approve', [PriceApprovalController::class, 'approve'])->name('prices.approve');
+    Route::post('/prices/{priceApproval}/reject', [PriceApprovalController::class, 'reject'])->name('prices.reject');
 
     Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
     Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');

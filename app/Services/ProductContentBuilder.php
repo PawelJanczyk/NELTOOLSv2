@@ -37,29 +37,35 @@ class ProductContentBuilder
      */
     public function build(array $product, SyncSetting $settings, ?array $aiContent = null): array
     {
-        $title = $aiContent['title'] ?? $this->cleanTitle((string) ($product['title'] ?? ''), (string) ($product['sku'] ?? ''));
+        $aiTitle = $aiContent['title'] ?? null;
+        $aiDescription = $aiContent['description'] ?? null;
 
-        $description = $aiContent['description'] ?? $this->buildDescription($product);
-        $bodyHtml = $this->wrapDescriptionWithBrand($description);
+        $title = $aiTitle ?? $this->cleanTitle((string) ($product['title'] ?? ''), (string) ($product['sku'] ?? ''));
+
+        $description = $aiDescription ?? $this->buildDescription($product);
+        $bodyHtml = $this->wrapDescriptionWithBrand($description, (string) ($settings->delivery_note ?? ''));
 
         $category = trim((string) ($product['category'] ?? ''));
         $tags = [];
         if ($category !== '') {
-            // Kategoria z pliku jako tag pomocniczy (np. ostatni segment ścieżki)
             $segments = preg_split('/[>\/|]+/', $category) ?: [$category];
             $tags[] = trim(end($segments));
         }
 
-        // Reguła "gotowy do publikacji"
+        // Reguła "gotowy do publikacji" — wg ustaleń z użytkownikiem:
+        // sensowny tytuł (z AI) + sformatowany opis (z AI) + zdjęcie + cena + stock > 0.
         $missing = [];
+        if ($aiTitle === null || $aiTitle === '') {
+            $missing[] = 'brak tytułu AI';
+        }
+        if ($aiDescription === null || $aiDescription === '') {
+            $missing[] = 'brak opisu AI';
+        }
         if (($product['images'] ?? []) === []) {
             $missing[] = 'brak zdjęć';
         }
         if (($product['price'] ?? null) === null) {
             $missing[] = 'brak ceny';
-        }
-        if ($category === '') {
-            $missing[] = 'brak kategorii';
         }
         if ((int) ($product['stock'] ?? 0) <= 0) {
             $missing[] = 'stock = 0';
@@ -67,11 +73,10 @@ class ProductContentBuilder
 
         $ready = $missing === [];
 
-        // Status: respektuje ustawienie new_product_status.
-        // 'draft' = zawsze draft (bezpieczny start).
-        // 'active_if_stock' = active tylko gdy gotowy (spełnia regułę), inaczej draft.
+        // BEZPIECZNIK: ACTIVE tylko gdy allow_active_publish=true, ustawienie active_if_stock i produkt gotowy.
         $status = 'DRAFT';
-        if ($settings->new_product_status === 'active_if_stock' && $ready) {
+        $allowActive = (bool) ($settings->allow_active_publish ?? false);
+        if ($allowActive && $settings->new_product_status === 'active_if_stock' && $ready) {
             $status = 'ACTIVE';
         }
 
@@ -80,6 +85,9 @@ class ProductContentBuilder
             'body_html' => $bodyHtml,
             'tags' => $tags,
             'product_type' => $tags[0] ?? null,
+            'category_raw' => $category,
+            'seo_title' => $aiContent['meta_title'] ?? null,
+            'seo_description' => $aiContent['meta_description'] ?? null,
             'ready' => $ready,
             'missing' => $missing,
             'status' => $status,
@@ -103,7 +111,7 @@ class ProductContentBuilder
         return $text;
     }
 
-    private function wrapDescriptionWithBrand(string $description): string
+    private function wrapDescriptionWithBrand(string $description, string $deliveryNote = ''): string
     {
         // Jeśli opis nie jest HTML-em, zawijamy akapity w <p>.
         $isHtml = $description !== strip_tags($description);
@@ -117,7 +125,15 @@ class ProductContentBuilder
             ));
         }
 
-        return $body.'<p><strong>'.e(self::BRAND_LINE).'</strong></p>';
+        $body .= '<p><strong>'.e(self::BRAND_LINE).'</strong></p>';
+
+        // Termin dostawy — drobnym tekstem, bez pogrubienia (na życzenie użytkownika).
+        $deliveryNote = trim($deliveryNote);
+        if ($deliveryNote !== '') {
+            $body .= '<p style="font-size:0.9em;color:#666">'.e($deliveryNote).'</p>';
+        }
+
+        return $body;
     }
 
     /** Czyszczenie tytułu (bez AI): usuwa markę, SKU, sztuczne kolory, skraca. */

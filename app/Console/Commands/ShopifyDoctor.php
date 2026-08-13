@@ -21,6 +21,11 @@ class ShopifyDoctor extends Command
         $this->line('Domena sklepu:  '.(config('neltools.shopify.shop_domain') ?: '✗ BRAK'));
         $this->line('Token Admin API: '.(config('neltools.shopify.admin_access_token') ? '✓ ustawiony' : '✗ BRAK'));
         $this->line('Wersja API:      '.config('neltools.shopify.api_version'));
+        $configuredLocation = config('neltools.shopify.location_id');
+        $this->line('Location ID (.env): '.($configuredLocation ?: '✗ BRAK / puste'));
+        if ($configuredLocation && ! preg_match('#^gid://shopify/Location/\d+$#', (string) $configuredLocation)) {
+            $this->warn('  ⚠ Location ID ma zły format! Oczekiwano gid://shopify/Location/123456');
+        }
         $this->line('Zapisy:          '.($shopify->writesEnabled() ? 'WŁĄCZONE (live)' : 'wyłączone (dry-run)'));
         $this->newLine();
 

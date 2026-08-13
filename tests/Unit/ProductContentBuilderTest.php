@@ -15,10 +15,11 @@ class ProductContentBuilderTest extends TestCase
         $this->builder = new ProductContentBuilder();
     }
 
-    private function settings(string $newStatus = 'draft'): SyncSetting
+    private function settings(string $newStatus = 'draft', bool $allowActive = true): SyncSetting
     {
         $s = new SyncSetting();
         $s->new_product_status = $newStatus;
+        $s->allow_active_publish = $allowActive;
 
         return $s;
     }
@@ -53,26 +54,54 @@ class ProductContentBuilderTest extends TestCase
         $this->assertStringContainsString('biały', $result['title']);
     }
 
+    private function aiContent(): array
+    {
+        return [
+            'title' => 'Zestaw hantli regulowanych 2×15 kg',
+            'description' => '<p>Solidny zestaw.</p><ul><li>2×15 kg</li></ul>',
+            'meta_title' => 'Zestaw hantli 2×15 kg',
+            'meta_description' => 'Regulowany zestaw hantli.',
+        ];
+    }
+
     public function test_ready_product_is_active_when_setting_allows(): void
     {
-        $result = $this->builder->build($this->product(), $this->settings('active_if_stock'));
+        // Gotowy = ma tytuł AI + opis AI + zdjęcie + cenę + stock>0
+        $result = $this->builder->build($this->product(), $this->settings('active_if_stock', true), $this->aiContent());
         $this->assertTrue($result['ready']);
         $this->assertSame('ACTIVE', $result['status']);
         $this->assertSame([], $result['missing']);
     }
 
-    public function test_draft_setting_forces_draft_even_if_ready(): void
+    public function test_allow_active_publish_off_forces_draft_even_if_ready(): void
     {
-        $result = $this->builder->build($this->product(), $this->settings('draft'));
+        $result = $this->builder->build($this->product(), $this->settings('active_if_stock', false), $this->aiContent());
         $this->assertTrue($result['ready']);
         $this->assertSame('DRAFT', $result['status']);
     }
 
-    public function test_missing_category_marks_not_ready_and_draft(): void
+    public function test_without_ai_content_product_is_not_ready(): void
     {
-        $result = $this->builder->build($this->product(['category' => '']), $this->settings('active_if_stock'));
+        // Bez AI (tytuł/opis) produkt NIE jest gotowy → draft
+        $result = $this->builder->build($this->product(), $this->settings('active_if_stock', true), null);
         $this->assertFalse($result['ready']);
-        $this->assertContains('brak kategorii', $result['missing']);
+        $this->assertContains('brak tytułu AI', $result['missing']);
+        $this->assertContains('brak opisu AI', $result['missing']);
+        $this->assertSame('DRAFT', $result['status']);
+    }
+
+    public function test_draft_setting_forces_draft_even_if_ready(): void
+    {
+        $result = $this->builder->build($this->product(), $this->settings('draft'), $this->aiContent());
+        $this->assertTrue($result['ready']);
+        $this->assertSame('DRAFT', $result['status']);
+    }
+
+    public function test_missing_image_marks_not_ready(): void
+    {
+        $result = $this->builder->build($this->product(['images' => []]), $this->settings('active_if_stock'), $this->aiContent());
+        $this->assertFalse($result['ready']);
+        $this->assertContains('brak zdjęć', $result['missing']);
         $this->assertSame('DRAFT', $result['status']);
     }
 

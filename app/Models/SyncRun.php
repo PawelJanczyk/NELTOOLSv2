@@ -12,6 +12,7 @@ class SyncRun extends Model
     protected $casts = [
         'dry_run' => 'boolean',
         'settings_snapshot' => 'array',
+        'ai_cost_pln' => 'float',
         'started_at' => 'datetime',
         'finished_at' => 'datetime',
     ];

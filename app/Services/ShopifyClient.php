@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 
 /**
  * Klient Shopify Admin API (GraphQL).
@@ -117,15 +118,17 @@ class ShopifyClient
         GQL;
 
         $locationId = config('neltools.shopify.location_id');
-        if (! $locationId) {
-            throw new RuntimeException('Brak SHOPIFY_LOCATION_ID w konfiguracji.');
+        if (! $locationId || ! preg_match('#^gid://shopify/Location/\d+$#', (string) $locationId)) {
+            throw new RuntimeException(
+                'Nieprawidłowy SHOPIFY_LOCATION_ID: "'.$locationId.'". '
+                .'Oczekiwano formatu gid://shopify/Location/123456. Sprawdź .env.'
+            );
         }
 
         $data = $this->graphql($mutation, [
             'input' => [
                 'name' => 'available',
                 'reason' => 'correction',
-                'ignoreCompareQuantity' => true,
                 'quantities' => [[
                     'inventoryItemId' => $inventoryItemId,
                     'locationId' => $locationId,
@@ -242,8 +245,11 @@ class ShopifyClient
         $this->guardWrites();
 
         $locationId = config('neltools.shopify.location_id');
-        if (! $locationId) {
-            throw new RuntimeException('Brak SHOPIFY_LOCATION_ID — nie można ustawić stanu nowego produktu.');
+        if (! $locationId || ! preg_match('#^gid://shopify/Location/\d+$#', (string) $locationId)) {
+            throw new RuntimeException(
+                'Nieprawidłowy SHOPIFY_LOCATION_ID: "'.$locationId.'" — nie można ustawić stanu nowego produktu. '
+                .'Oczekiwano gid://shopify/Location/123456.'
+            );
         }
 
         $mutation = <<<'GQL'
@@ -301,6 +307,15 @@ class ShopifyClient
                 array_slice($data['images'], 0, 12),
             );
         }
+        if (($data['seo_title'] ?? null) || ($data['seo_description'] ?? null)) {
+            $productInput['seo'] = array_filter([
+                'title' => $data['seo_title'] ?? null,
+                'description' => $data['seo_description'] ?? null,
+            ]);
+        }
+        if (($data['collection_ids'] ?? []) !== []) {
+            $productInput['collections'] = array_values($data['collection_ids']);
+        }
 
         $result = $this->graphql($mutation, ['input' => $productInput]);
 
@@ -319,6 +334,170 @@ class ShopifyClient
             'variant_id' => $product['variants']['nodes'][0]['id'] ?? '',
             'handle' => $product['handle'] ?? '',
         ];
+    }
+
+    /**
+     * Pobiera wszystkie kolekcje (custom) — mapa nazwa(lowercase) => id.
+     * Cache w pamięci na czas przebiegu.
+     *
+     * @return array<string, string>
+     */
+    private ?array $collectionCache = null;
+
+    public function fetchCollectionsMap(): array
+    {
+        if ($this->collectionCache !== null) {
+            return $this->collectionCache;
+        }
+
+        $query = <<<'GQL'
+        query($cursor: String) {
+          collections(first: 250, after: $cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id title }
+          }
+        }
+        GQL;
+
+        $map = [];
+        $cursor = null;
+        do {
+            $data = $this->graphql($query, ['cursor' => $cursor]);
+            $conn = $data['collections'] ?? ['nodes' => [], 'pageInfo' => ['hasNextPage' => false]];
+            foreach ($conn['nodes'] as $node) {
+                $map[mb_strtolower(trim($node['title']))] = $node['id'];
+            }
+            $cursor = $conn['pageInfo']['endCursor'] ?? null;
+            $hasNext = (bool) ($conn['pageInfo']['hasNextPage'] ?? false);
+        } while ($hasNext);
+
+        return $this->collectionCache = $map;
+    }
+
+    /** Tworzy kolekcję (manualną) o podanej nazwie i zwraca jej ID. */
+    public function createCollection(string $title): string
+    {
+        $this->guardWrites();
+
+        $mutation = <<<'GQL'
+        mutation($input: CollectionInput!) {
+          collectionCreate(input: $input) {
+            collection { id title }
+            userErrors { field message }
+          }
+        }
+        GQL;
+
+        $data = $this->graphql($mutation, ['input' => ['title' => $title]]);
+        $errors = $data['collectionCreate']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors (collection): '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+
+        $id = $data['collectionCreate']['collection']['id'] ?? null;
+        if ($id === null) {
+            throw new RuntimeException('Shopify nie zwróciło utworzonej kolekcji.');
+        }
+
+        // aktualizuj cache
+        if ($this->collectionCache !== null) {
+            $this->collectionCache[mb_strtolower(trim($title))] = $id;
+        }
+
+        return $id;
+    }
+
+    /**
+     * Zwraca ID kolekcji o danej nazwie — tworzy, jeśli nie istnieje.
+     */
+    public function ensureCollection(string $title): string
+    {
+        $title = trim($title);
+        $map = $this->fetchCollectionsMap();
+        $key = mb_strtolower($title);
+
+        return $map[$key] ?? $this->createCollection($title);
+    }
+
+    /**
+     * Sugeruje kategorię taksonomii Shopify na podstawie tekstu (tytuł/kategoria).
+     * Zwraca ID taksonomii (gid) albo null, jeśli brak pewnego dopasowania.
+     */
+    public function suggestTaxonomyCategory(string $query): ?string
+    {
+        $query = trim($query);
+        if ($query === '') {
+            return null;
+        }
+
+        $gql = <<<'GQL'
+        query($search: String!) {
+          taxonomy {
+            categories(search: $search, first: 1) {
+              nodes { id name }
+            }
+          }
+        }
+        GQL;
+
+        try {
+            $data = $this->graphql($gql, ['search' => $query]);
+            $node = $data['taxonomy']['categories']['nodes'][0] ?? null;
+
+            return $node['id'] ?? null;
+        } catch (Throwable) {
+            return null; // brak taksonomii nie może blokować tworzenia produktu
+        }
+    }
+
+    /** Zmienia status produktu (ACTIVE / DRAFT / ARCHIVED). */
+    public function setProductStatus(string $productId, string $status): array
+    {
+        $this->guardWrites();
+
+        $mutation = <<<'GQL'
+        mutation($input: ProductInput!) {
+          productUpdate(input: $input) {
+            product { id status }
+            userErrors { field message }
+          }
+        }
+        GQL;
+
+        $data = $this->graphql($mutation, [
+            'input' => ['id' => $productId, 'status' => strtoupper($status)],
+        ]);
+
+        $errors = $data['productUpdate']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors: '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+
+        return $data;
+    }
+
+    /** Usuwa produkt ze sklepu (nieodwracalne). */
+    public function deleteProduct(string $productId): array
+    {
+        $this->guardWrites();
+
+        $mutation = <<<'GQL'
+        mutation($input: ProductDeleteInput!) {
+          productDelete(input: $input) {
+            deletedProductId
+            userErrors { field message }
+          }
+        }
+        GQL;
+
+        $data = $this->graphql($mutation, ['input' => ['id' => $productId]]);
+
+        $errors = $data['productDelete']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors: '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+
+        return $data;
     }
 
     private function guardWrites(): void

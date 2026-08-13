@@ -8,6 +8,17 @@
     @csrf
     @method('PUT')
 
+    <div class="panel" style="border-color:var(--accent)">
+        <h2 style="margin-top:0">Jak działają dwa tryby</h2>
+        <p class="muted" style="margin:0;font-size:14px">
+            <strong style="color:var(--text)">Produkty nowe</strong> (nie ma ich w sklepie) — tworzone z tytułem i opisem od AI,
+            kolekcją, kategorią, SEO. To „import masowy". Włącz „Dodawaj nowe produkty" + AI poniżej.<br>
+            <strong style="color:var(--text)">Produkty istniejące</strong> (już w sklepie) — AI ich NIE dotyka.
+            Aktualizuje się tylko stan magazynowy (automatycznie) i ewentualnie cena (z progiem akceptacji).
+            To „import codzienny". Przy codziennym automacie nowych produktów zwykle nie ma, więc koszt AI = 0.
+        </p>
+    </div>
+
     <div class="panel">
         <h2 style="margin-top:0">Źródło CSV</h2>
         <div class="field">
@@ -77,6 +88,11 @@
                         <option value="update" @selected($settings->price_mode_existing==='update')>aktualizuj ceny</option>
                     </select>
                 </div>
+                <div class="field">
+                    <label>Próg akceptacji zmiany ceny (%)</label>
+                    <input type="number" step="0.1" name="price_change_approval_threshold" value="{{ old('price_change_approval_threshold', $settings->price_change_approval_threshold) }}">
+                    <p class="muted" style="font-size:13px;margin:6px 0 0">Zmiana ceny większa niż tyle % trafia do zakładki „Ceny" do ręcznego zatwierdzenia. Mniejsze wchodzą automatycznie.</p>
+                </div>
             </div>
             <div>
                 <div class="field">
@@ -93,6 +109,10 @@
                     <label>Limit nowych produktów na przebieg (0 = bez limitu)</label>
                     <input type="number" name="max_new_products_per_run" value="{{ old('max_new_products_per_run', $settings->max_new_products_per_run) }}">
                     <p class="muted" style="font-size:13px;margin:6px 0 0">Ustaw np. 5, żeby bezpiecznie przetestować pierwszą partię. Reszta poczeka na kolejny przebieg.</p>
+                </div>
+                <div class="field">
+                    <label class="toggle"><input type="checkbox" name="allow_active_publish" value="1" @checked(old('allow_active_publish', $settings->allow_active_publish))> <strong>Zezwól na publikację (active)</strong></label>
+                    <p class="muted" style="font-size:13px;margin:6px 0 0">Bezpiecznik. Dopóki wyłączone, WSZYSTKIE nowe produkty są draftami — niezależnie od ustawienia powyżej. Włącz dopiero, gdy sprawdzisz jakość i chcesz publikować.</p>
                 </div>
             </div>
         </div>
@@ -131,6 +151,49 @@
             </div>
         </div>
         <p class="muted" style="margin:0;font-size:13px">Wymaga crona na serwerze: <code>* * * * * cd /home/joniu/apps/... && php artisan schedule:run</code></p>
+    </div>
+
+    <div class="panel">
+        <h2 style="margin-top:0">Kategorie, kolekcje i SEO</h2>
+        <div class="grid cols-3">
+            <div class="field">
+                <label class="toggle"><input type="checkbox" name="create_collections" value="1" @checked(old('create_collections', $settings->create_collections))> Twórz kolekcje z kategorii</label>
+            </div>
+            <div class="field">
+                <label class="toggle"><input type="checkbox" name="auto_taxonomy" value="1" @checked(old('auto_taxonomy', $settings->auto_taxonomy))> Auto-kategoria taksonomii Shopify</label>
+            </div>
+            <div class="field">
+                <label class="toggle"><input type="checkbox" name="save_seo_meta" value="1" @checked(old('save_seo_meta', $settings->save_seo_meta))> Zapisuj meta SEO (z AI)</label>
+            </div>
+        </div>
+        <div class="field">
+            <label>Notka o terminie dostawy (doklejana do opisu, drobnym tekstem)</label>
+            <input type="text" name="delivery_note" value="{{ old('delivery_note', $settings->delivery_note) }}" placeholder="Przybliżony termin dostawy: 5 dni roboczych.">
+            <p class="muted" style="font-size:13px;margin:6px 0 0">Zostaw puste, jeśli nie chcesz doklejać. Kolekcje tworzą się automatycznie z kategorii pliku; taksonomia to kategoria Google/Shopify (ważna dla Merchant Center).</p>
+        </div>
+    </div>
+
+    <div class="panel">
+        <h2 style="margin-top:0">AI — tytuły i opisy</h2>
+        <p class="muted" style="margin-top:0;font-size:13px">
+            AI czyta produkt i pisze sensowny polski tytuł oraz sformatowany opis (akapit + wypunktowane dane techniczne),
+            naprawiając zepsute tłumaczenia z pliku. Marka NELHOME.pl doklejana zawsze. Model:
+            <strong>{{ config('neltools.openai.model') }}</strong>. Status klucza:
+            @if(config('neltools.openai.api_key'))<span class="badge existing">✓ ustawiony</span>@else<span class="badge invalid">✗ brak OPENAI_API_KEY</span>@endif
+        </p>
+        <div class="grid cols-2">
+            <div class="field">
+                <label class="toggle"><input type="checkbox" name="ai_titles_enabled" value="1" @checked(old('ai_titles_enabled', $settings->ai_titles_enabled))> AI generuje tytuły</label>
+            </div>
+            <div class="field">
+                <label class="toggle"><input type="checkbox" name="ai_descriptions_enabled" value="1" @checked(old('ai_descriptions_enabled', $settings->ai_descriptions_enabled))> AI generuje opisy (+ meta SEO)</label>
+            </div>
+        </div>
+        <p class="muted" style="font-size:13px;margin:0">
+            Szacowany koszt pełnego przebiegu (~{{ number_format(4074) }} nowych produktów):
+            <strong>~{{ number_format(app(\App\Services\AiContentService::class)->estimateCostPln(4074), 2) }} zł</strong>.
+            Przy aktualizacjach (kilka nowych dziennie) to grosze. Testuj najpierw na małym limicie powyżej.
+        </p>
     </div>
 
     <div class="row-actions">

@@ -27,6 +27,7 @@ class SongmicsSyncService
         private readonly ShopifyClient $shopify,
         private readonly ProductMatcher $matcher,
         private readonly ProductContentBuilder $contentBuilder,
+        private readonly AiContentService $ai,
     ) {
     }
 
@@ -117,7 +118,7 @@ class SongmicsSyncService
 
             // 4. Wyliczenie cen + zapis raportu + wyznaczenie akcji
             $log && $log('Wyliczanie cen i budowanie raportu…');
-            $counters = ['stock_updated' => 0, 'price_changed' => 0, 'created' => 0, 'set_stock_zero' => 0, 'errors' => 0, 'create_limit_reached' => 0];
+            $counters = ['stock_updated' => 0, 'price_changed' => 0, 'created' => 0, 'set_stock_zero' => 0, 'errors' => 0, 'create_limit_reached' => 0, 'ai_input' => 0, 'ai_output' => 0, 'ai_errors' => 0];
 
             foreach ($matchResult['matched'] as $item) {
                 $this->processMatchedProduct($run, $settings, $item, $dryRun, $counters);
@@ -136,10 +137,19 @@ class SongmicsSyncService
                 'count_price_changed' => $counters['price_changed'],
                 'count_created' => $counters['created'],
                 'count_set_stock_zero' => $counters['set_stock_zero'],
+                'ai_input_tokens' => $counters['ai_input'] ?? 0,
+                'ai_output_tokens' => $counters['ai_output'] ?? 0,
+                'ai_cost_pln' => $this->ai->costFromUsagePln($counters['ai_input'] ?? 0, $counters['ai_output'] ?? 0),
                 'status' => 'completed',
                 'finished_at' => now(),
             ]);
             $run->refreshCounters();
+
+            if (($counters['ai_input'] ?? 0) > 0) {
+                $cost = $this->ai->costFromUsagePln($counters['ai_input'], $counters['ai_output']);
+                $log && $log('AI: '.$counters['ai_input'].' + '.$counters['ai_output'].' tokenów, koszt ~'.number_format($cost, 2).' zł'
+                    .(($counters['ai_errors'] ?? 0) > 0 ? ' (błędy AI: '.$counters['ai_errors'].')' : ''));
+            }
 
             $log && $log($dryRun
                 ? 'DRY-RUN zakończony — żadne zmiany NIE zostały wysłane do Shopify.'
@@ -182,11 +192,39 @@ class SongmicsSyncService
             $priceDiffers = $shopPrice !== null && $variant['price'] !== null
                 && abs($variant['price'] - $shopPrice) >= 0.01;
 
+            // Czy zmiana ceny przekracza próg akceptacji?
+            $priceChangePercent = 0.0;
+            $needsApproval = false;
+            if ($priceDiffers && $variant['price'] > 0) {
+                $priceChangePercent = abs(($shopPrice - $variant['price']) / $variant['price'] * 100);
+                $threshold = (float) $settings->price_change_approval_threshold;
+                $needsApproval = $threshold > 0 && $priceChangePercent > $threshold;
+            }
+
             if ($settings->update_stock_existing && $stockDiffers) {
                 $action = 'update_stock';
             }
             if ($settings->price_mode_existing === 'update' && $priceDiffers) {
-                $action = $action === 'update_stock' ? 'update_stock_and_price' : 'update_price';
+                if ($needsApproval) {
+                    // Duża zmiana ceny → kolejka akceptacji, NIE aktualizuj automatycznie
+                    $action = $action === 'update_stock' ? 'update_stock_price_pending' : 'price_pending';
+                    if (! $dryRun) {
+                        \App\Models\PriceApproval::updateOrCreate(
+                            ['sku' => $item['sku'], 'status' => 'pending'],
+                            [
+                                'shopify_product_id' => $variant['product_id'],
+                                'shopify_variant_id' => $variant['variant_id'],
+                                'title' => $item['title'] ?? $variant['product_title'] ?? null,
+                                'old_price' => $variant['price'],
+                                'new_price' => $shopPrice,
+                                'change_percent' => round($priceChangePercent, 2),
+                            ],
+                        );
+                    }
+                    $counters['price_pending'] = ($counters['price_pending'] ?? 0) + 1;
+                } else {
+                    $action = $action === 'update_stock' ? 'update_stock_and_price' : 'update_price';
+                }
             }
             if ($priceDiffers) {
                 $counters['price_changed']++; // raportujemy różnicę ceny zawsze
@@ -210,7 +248,7 @@ class SongmicsSyncService
         // Wykonanie (tylko realny tryb)
         if (! $dryRun) {
             try {
-                if (in_array($action, ['update_stock', 'update_stock_and_price'], true) && $variant['inventory_item_id']) {
+                if (in_array($action, ['update_stock', 'update_stock_and_price', 'update_stock_price_pending'], true) && $variant['inventory_item_id']) {
                     $this->shopify->setInventoryQuantity($variant['inventory_item_id'], $item['stock']);
                     $stockAfter = $item['stock'];
                     $counters['stock_updated']++;
@@ -222,7 +260,27 @@ class SongmicsSyncService
                     $executed = true;
                 }
                 if (in_array($action, ['create_draft', 'create_active'], true)) {
-                    $content = $this->contentBuilder->build($item, $settings);
+                    $aiContent = $this->maybeGenerateAi($item, $settings, $counters);
+                    $content = $this->contentBuilder->build($item, $settings, $aiContent);
+
+                    // Kolekcje: utwórz/dopasuj na podstawie kategorii z pliku
+                    $collectionIds = [];
+                    if ($settings->create_collections && ($content['category_raw'] ?? '') !== '') {
+                        try {
+                            $collectionIds[] = $this->shopify->ensureCollection($this->collectionName($content['category_raw']));
+                        } catch (Throwable $e) {
+                            // brak kolekcji nie blokuje tworzenia produktu
+                        }
+                    }
+
+                    // Taksonomia Shopify (auto)
+                    $categoryId = null;
+                    if ($settings->auto_taxonomy) {
+                        $categoryId = $this->shopify->suggestTaxonomyCategory(
+                            $content['title'].' '.($content['category_raw'] ?? '')
+                        );
+                    }
+
                     $created = $this->shopify->createProduct([
                         'title' => $content['title'],
                         'body_html' => $content['body_html'],
@@ -236,7 +294,10 @@ class SongmicsSyncService
                         'compare_at_price' => null,
                         'inventory' => (int) ($item['stock'] ?? 0),
                         'images' => $item['images'] ?? [],
-                        'category_id' => null, // mapowanie taksonomii = osobny etap
+                        'category_id' => $categoryId,
+                        'seo_title' => $settings->save_seo_meta ? ($content['seo_title'] ?? null) : null,
+                        'seo_description' => $settings->save_seo_meta ? ($content['seo_description'] ?? null) : null,
+                        'collection_ids' => $collectionIds,
                     ]);
                     $item['shopify_variant'] = [
                         'product_id' => $created['product_id'],
@@ -289,6 +350,58 @@ class SongmicsSyncService
             'error_message' => $error,
             'image_urls' => $item['images'] ?? [],
         ]);
+    }
+
+    /**
+     * Jeśli włączone AI — generuje tytuł/opis dla produktu i zlicza tokeny.
+     * Błąd AI nie przerywa tworzenia produktu (fallback na treści bez AI).
+     *
+     * @return array<string, mixed>|null
+     */
+    private function maybeGenerateAi(array $item, SyncSetting $settings, array &$counters): ?array
+    {
+        $wantTitle = (bool) $settings->ai_titles_enabled;
+        $wantDesc = (bool) $settings->ai_descriptions_enabled;
+
+        if (! $wantTitle && ! $wantDesc) {
+            return null;
+        }
+        if (! $this->ai->isConfigured()) {
+            return null;
+        }
+
+        try {
+            $result = $this->ai->generate($item, ['title' => $wantTitle, 'description' => $wantDesc]);
+
+            $counters['ai_input'] = ($counters['ai_input'] ?? 0) + ($result['usage']['input'] ?? 0);
+            $counters['ai_output'] = ($counters['ai_output'] ?? 0) + ($result['usage']['output'] ?? 0);
+
+            $content = [];
+            if ($wantTitle && $result['title']) {
+                $content['title'] = $result['title'];
+            }
+            if ($wantDesc && $result['description_html']) {
+                $content['description'] = $result['description_html'];
+                $content['meta_title'] = $result['meta_title'] ?? null;
+                $content['meta_description'] = $result['meta_description'] ?? null;
+            }
+
+            return $content === [] ? null : $content;
+        } catch (Throwable $e) {
+            // AI zawiodło — logujemy, ale produkt i tak powstaje z treści bez AI
+            $counters['ai_errors'] = ($counters['ai_errors'] ?? 0) + 1;
+
+            return null;
+        }
+    }
+
+    /** Wyciąga czytelną nazwę kolekcji z kategorii pliku (ostatni segment ścieżki). */
+    private function collectionName(string $category): string
+    {
+        $segments = preg_split('/[>\/|]+/', $category) ?: [$category];
+        $name = trim((string) end($segments));
+
+        return $name !== '' ? $name : 'Pozostałe';
     }
 
     private function processMissingProduct(SyncRun $run, SyncSetting $settings, array $variant, bool $dryRun, array &$counters): void

@@ -18,4 +18,14 @@ return [
         'default_csv_url' => env('SONGMICS_CSV_URL', 'https://emes-eu2.songmics.com/pl/songmics-product-2b.csv'),
         'download_timeout' => (int) env('SONGMICS_DOWNLOAD_TIMEOUT', 120),
     ],
+
+    'openai' => [
+        'api_key' => env('OPENAI_API_KEY'),
+        // Domyślny model — tani i wystarczający do przeredagowania tytułów/opisów.
+        'model' => env('OPENAI_MODEL', 'gpt-4.1-mini'),
+        // Ceny za 1 mln tokenów (USD) — do szacowania kosztu. Aktualizowalne w .env.
+        'price_input_per_1m' => (float) env('OPENAI_PRICE_INPUT', 0.40),
+        'price_output_per_1m' => (float) env('OPENAI_PRICE_OUTPUT', 1.60),
+        'usd_pln' => (float) env('OPENAI_USD_PLN', 4.0),
+    ],
 ];
