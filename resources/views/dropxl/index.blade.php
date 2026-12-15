@@ -2,7 +2,8 @@
 @section('title', 'DropXL')
 @section('content')
 <h1>DropXL — wybór kategorii</h1>
-<p class="sub">Zaznacz kategorie, które chcesz sprzedawać. Ten ekran niczego nie zmienia w Shopify.</p>
+<p class="sub">Zaznacz kategorie, które chcesz sprzedawać. Ten ekran niczego nie zmienia w Shopify.
+    <a href="{{ route('dropxl.prices') }}">Ceny i filtry →</a></p>
 
 @unless($configured)
     <div class="banner-dry">Brak adresu pliku DropXL. Dodaj <code>DROPXL_FEED_URL</code> do pliku .env na serwerze.</div>

@@ -42,4 +42,6 @@ Route::middleware('admin')->group(function () {
     // DropXL — katalog i wybór kategorii (bez zapisów do Shopify)
     Route::get('/dropxl', [DropXlController::class, 'index'])->name('dropxl.index');
     Route::post('/dropxl/kategorie', [DropXlController::class, 'saveSelection'])->name('dropxl.selection');
+    Route::get('/dropxl/ceny', [DropXlController::class, 'prices'])->name('dropxl.prices');
+    Route::post('/dropxl/ceny', [DropXlController::class, 'savePrices'])->name('dropxl.prices.save');
 });
