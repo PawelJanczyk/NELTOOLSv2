@@ -18,10 +18,14 @@ use Throwable;
  */
 class ShopifyClient
 {
+    public function __construct(private readonly ShopifyTokenManager $tokens)
+    {
+    }
+
     public function isConfigured(): bool
     {
         return (bool) config('neltools.shopify.shop_domain')
-            && (bool) config('neltools.shopify.admin_access_token');
+            && (bool) $this->tokens->currentToken();
     }
 
     public function writesEnabled(): bool
@@ -55,7 +59,7 @@ class ShopifyClient
               inventoryQuantity
               title
               inventoryItem { id }
-              product { id title status handle vendor }
+              product { id title status handle vendor tags }
             }
           }
         }
@@ -88,6 +92,7 @@ class ShopifyClient
                     'status' => $node['product']['status'] ?? 'UNKNOWN',
                     'handle' => $node['product']['handle'] ?? '',
                     'vendor' => $node['product']['vendor'] ?? '',
+                    'tags' => $node['product']['tags'] ?? [],
                 ];
             }
 
@@ -104,13 +109,20 @@ class ShopifyClient
     }
 
     /** Aktualizacja stanu magazynowego (absolutna wartość) dla inventory item. */
-    public function setInventoryQuantity(string $inventoryItemId, int $quantity): array
+    /**
+     * Ustawia bezwzględny stan magazynowy.
+     *
+     * @param int|null $changeFromQuantity  obecny stan (compare-and-swap).
+     *   null = pomiń sprawdzanie (opt-out) — użyj, gdy po prostu chcesz ustawić wartość
+     *   niezależnie od bieżącego stanu (np. zerowanie sierot).
+     */
+    public function setInventoryQuantity(string $inventoryItemId, int $quantity, ?int $changeFromQuantity = null): array
     {
         $this->guardWrites();
 
         $mutation = <<<'GQL'
-        mutation($input: InventorySetQuantitiesInput!) {
-          inventorySetQuantities(input: $input) {
+        mutation($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+          inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
             inventoryAdjustmentGroup { createdAt }
             userErrors { field message }
           }
@@ -125,16 +137,24 @@ class ShopifyClient
             );
         }
 
+        // API 2026-04 wymaga changeFromQuantity w każdej pozycji (compare-and-swap).
+        // Pole ignoreCompareQuantity zostało usunięte w 2026-04 — opt-out to changeFromQuantity=null.
+        $qty = [
+            'inventoryItemId' => $inventoryItemId,
+            'locationId' => $locationId,
+            'quantity' => $quantity,
+            'changeFromQuantity' => $changeFromQuantity,
+        ];
+
         $data = $this->graphql($mutation, [
             'input' => [
                 'name' => 'available',
                 'reason' => 'correction',
-                'quantities' => [[
-                    'inventoryItemId' => $inventoryItemId,
-                    'locationId' => $locationId,
-                    'quantity' => $quantity,
-                ]],
+                'quantities' => [$qty],
             ],
+            // Klucz idempotencji wymagany w 2026-04. Deterministyczny z danych operacji,
+            // by ewentualne ponowienie tej samej zmiany nie zdublowało korekty.
+            'idempotencyKey' => substr(hash('sha256', $inventoryItemId.'|'.$quantity.'|'.($changeFromQuantity ?? 'null').'|'.date('YmdHi')), 0, 40),
         ]);
 
         $errors = $data['inventorySetQuantities']['userErrors'] ?? [];
@@ -146,7 +166,14 @@ class ShopifyClient
     }
 
     /** Aktualizacja ceny wariantu. */
-    public function updateVariantPrice(string $productId, string $variantId, float $price, ?float $compareAtPrice = null): array
+    /**
+     * Aktualizuje cenę wariantu i opcjonalnie compare_at_price.
+     *
+     * @param float|null $compareAtPrice cena "przed" (przekreślona)
+     * @param bool $touchCompareAt gdy true, compareAtPrice jest ustawiane
+     *   (na wartość lub czyszczone gdy null). Gdy false, pole nie jest dotykane.
+     */
+    public function updateVariantPrice(string $productId, string $variantId, float $price, ?float $compareAtPrice = null, bool $touchCompareAt = false): array
     {
         $this->guardWrites();
 
@@ -159,7 +186,12 @@ class ShopifyClient
         GQL;
 
         $variant = ['id' => $variantId, 'price' => number_format($price, 2, '.', '')];
-        if ($compareAtPrice !== null) {
+        if ($touchCompareAt) {
+            // null → wyczyść przekreślenie (koniec promocji); wartość → ustaw
+            $variant['compareAtPrice'] = $compareAtPrice !== null
+                ? number_format($compareAtPrice, 2, '.', '')
+                : null;
+        } elseif ($compareAtPrice !== null) {
             $variant['compareAtPrice'] = number_format($compareAtPrice, 2, '.', '');
         }
 
@@ -173,6 +205,44 @@ class ShopifyClient
         return $data;
     }
 
+    /** Dodaje tag do produktu (idempotentnie). */
+    public function addProductTags(string $productId, array $tags): void
+    {
+        if ($tags === []) {
+            return;
+        }
+        $this->guardWrites();
+        $mutation = <<<'GQL'
+        mutation($id: ID!, $tags: [String!]!) {
+          tagsAdd(id: $id, tags: $tags) { userErrors { field message } }
+        }
+        GQL;
+        $data = $this->graphql($mutation, ['id' => $productId, 'tags' => array_values($tags)]);
+        $errors = $data['tagsAdd']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors (tagsAdd): '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+    }
+
+    /** Usuwa tag z produktu (idempotentnie). */
+    public function removeProductTags(string $productId, array $tags): void
+    {
+        if ($tags === []) {
+            return;
+        }
+        $this->guardWrites();
+        $mutation = <<<'GQL'
+        mutation($id: ID!, $tags: [String!]!) {
+          tagsRemove(id: $id, tags: $tags) { userErrors { field message } }
+        }
+        GQL;
+        $data = $this->graphql($mutation, ['id' => $productId, 'tags' => array_values($tags)]);
+        $errors = $data['tagsRemove']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors (tagsRemove): '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+    }
+
     /** Wykonuje zapytanie GraphQL z obsługą throttlingu. */
     public function graphql(string $query, array $variables = []): array
     {
@@ -184,6 +254,9 @@ class ShopifyClient
         $version = config('neltools.shopify.api_version', '2026-04');
         $url = "https://{$domain}/admin/api/{$version}/graphql.json";
 
+        $token = $this->tokens->currentToken();
+        $refreshed = false;
+
         $attempts = 0;
         do {
             $attempts++;
@@ -194,9 +267,16 @@ class ShopifyClient
 
             /** @var Response $response */
             $response = Http::withHeaders([
-                'X-Shopify-Access-Token' => config('neltools.shopify.admin_access_token'),
+                'X-Shopify-Access-Token' => $token,
                 'Content-Type' => 'application/json',
             ])->timeout(60)->post($url, $payload);
+
+            // Token wygasł/nieprawidłowy → spróbuj odnowić raz i ponów.
+            if ($response->status() === 401 && ! $refreshed && $this->tokens->canRefresh()) {
+                $token = $this->tokens->refresh();
+                $refreshed = true;
+                continue;
+            }
 
             if ($response->status() === 429 && $attempts < 5) {
                 sleep((int) ($response->header('Retry-After') ?: 2));
@@ -207,7 +287,10 @@ class ShopifyClient
         } while (true);
 
         if ($response->failed()) {
-            throw new RuntimeException("Shopify HTTP {$response->status()}: ".mb_substr($response->body(), 0, 500));
+            $hint = ($response->status() === 401 && ! $this->tokens->canRefresh())
+                ? ' (dodaj SHOPIFY_CLIENT_ID i SHOPIFY_CLIENT_SECRET do .env, aby token odnawiał się automatycznie)'
+                : '';
+            throw new RuntimeException("Shopify HTTP {$response->status()}: ".mb_substr($response->body(), 0, 500).$hint);
         }
 
         $json = $response->json();
@@ -302,10 +385,13 @@ class ShopifyClient
             $productInput['category'] = $data['category_id'];
         }
         if (($data['images'] ?? []) !== []) {
-            $productInput['files'] = array_map(
-                static fn (string $url) => ['originalSource' => $url, 'contentType' => 'IMAGE'],
-                array_slice($data['images'], 0, 12),
-            );
+            $validImages = $this->filterImageUrls($data['images']);
+            if ($validImages !== []) {
+                $productInput['files'] = array_map(
+                    static fn (string $url) => ['originalSource' => $url, 'contentType' => 'IMAGE'],
+                    array_slice($validImages, 0, 12),
+                );
+            }
         }
         if (($data['seo_title'] ?? null) || ($data['seo_description'] ?? null)) {
             $productInput['seo'] = array_filter([
@@ -423,6 +509,45 @@ class ShopifyClient
      * Sugeruje kategorię taksonomii Shopify na podstawie tekstu (tytuł/kategoria).
      * Zwraca ID taksonomii (gid) albo null, jeśli brak pewnego dopasowania.
      */
+    /**
+     * Zwraca listę kandydatów kategorii taksonomii dla frazy — do wyboru przez AI.
+     * @return array<int, array{id: string, full_name: string}>
+     */
+    public function taxonomyCandidates(string $query, int $limit = 8): array
+    {
+        $query = trim($query);
+        if ($query === '') {
+            return [];
+        }
+
+        $gql = <<<'GQL'
+        query($search: String!, $first: Int!) {
+          taxonomy {
+            categories(search: $search, first: $first) {
+              nodes { id name fullName isLeaf }
+            }
+          }
+        }
+        GQL;
+
+        try {
+            $data = $this->graphql($gql, ['search' => $query, 'first' => $limit]);
+            $nodes = $data['taxonomy']['categories']['nodes'] ?? [];
+            $out = [];
+            foreach ($nodes as $n) {
+                // tylko liście — to konkretne kategorie do przypisania
+                if (! ($n['isLeaf'] ?? false)) {
+                    continue;
+                }
+                $out[] = ['id' => $n['id'], 'full_name' => $n['fullName'] ?? $n['name']];
+            }
+
+            return $out;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
     public function suggestTaxonomyCategory(string $query): ?string
     {
         $query = trim($query);
@@ -433,8 +558,8 @@ class ShopifyClient
         $gql = <<<'GQL'
         query($search: String!) {
           taxonomy {
-            categories(search: $search, first: 1) {
-              nodes { id name }
+            categories(search: $search, first: 10) {
+              nodes { id name isLeaf level }
             }
           }
         }
@@ -442,9 +567,24 @@ class ShopifyClient
 
         try {
             $data = $this->graphql($gql, ['search' => $query]);
-            $node = $data['taxonomy']['categories']['nodes'][0] ?? null;
+            $nodes = $data['taxonomy']['categories']['nodes'] ?? [];
+            if ($nodes === []) {
+                return null;
+            }
 
-            return $node['id'] ?? null;
+            // Preferuj kategorię-liść (najbardziej szczegółową) o najwyższym poziomie —
+            // Google Merchant lepiej klasyfikuje precyzyjne kategorie.
+            usort($nodes, function ($a, $b) {
+                $aLeaf = ($a['isLeaf'] ?? false) ? 1 : 0;
+                $bLeaf = ($b['isLeaf'] ?? false) ? 1 : 0;
+                if ($aLeaf !== $bLeaf) {
+                    return $bLeaf <=> $aLeaf;
+                }
+
+                return ($b['level'] ?? 0) <=> ($a['level'] ?? 0);
+            });
+
+            return $nodes[0]['id'] ?? null;
         } catch (Throwable) {
             return null; // brak taksonomii nie może blokować tworzenia produktu
         }
@@ -498,6 +638,127 @@ class ShopifyClient
         }
 
         return $data;
+    }
+
+    /**
+     * Zostawia tylko URL-e wyglądające na obrazki (Shopify odrzuca inne pliki).
+     * Chroni przed błędem "file type is not supported", który wywalał cały produkt.
+     *
+     * @param array<int, string> $urls
+     * @return array<int, string>
+     */
+    /**
+     * Pobiera dostępne publikacje (kanały sprzedaży) — mapa nazwa => id.
+     * Cache w pamięci na czas przebiegu.
+     *
+     * @return array<string, string>
+     */
+    private ?array $publicationCache = null;
+
+    /**
+     * Zwraca ID publikacji dla nazw kanałów z ustawień (dopasowanie po nazwie,
+     * odporne na drobne różnice). Pusta lista nazw = wszystkie kanały.
+     *
+     * @param array<int, string> $channelNames
+     * @return array<int, string>
+     */
+    public function resolvePublicationIds(array $channelNames): array
+    {
+        $all = $this->fetchPublications(); // nazwa => id
+        if ($channelNames === []) {
+            return array_values($all);
+        }
+
+        $ids = [];
+        foreach ($channelNames as $wanted) {
+            $wantedNorm = mb_strtolower(trim($wanted));
+            foreach ($all as $name => $id) {
+                if (mb_strtolower(trim($name)) === $wantedNorm) {
+                    $ids[] = $id;
+                    break;
+                }
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    public function fetchPublications(): array
+    {
+        if ($this->publicationCache !== null) {
+            return $this->publicationCache;
+        }
+
+        $query = <<<'GQL'
+        query {
+          publications(first: 50) {
+            nodes { id name }
+          }
+        }
+        GQL;
+
+        $map = [];
+        try {
+            $data = $this->graphql($query);
+            foreach ($data['publications']['nodes'] ?? [] as $node) {
+                $map[$node['name']] = $node['id'];
+            }
+        } catch (Throwable) {
+            // brak uprawnień read_publications — zwróci pustą mapę
+        }
+
+        return $this->publicationCache = $map;
+    }
+
+    /**
+     * Publikuje produkt na wskazanych kanałach (publikacjach).
+     * Domyślnie na wszystkich dostępnych.
+     *
+     * @param array<int, string>|null $publicationIds  null = wszystkie kanały
+     */
+    public function publishProduct(string $productId, ?array $publicationIds = null): void
+    {
+        $this->guardWrites();
+
+        if ($publicationIds === null) {
+            $publicationIds = array_values($this->fetchPublications());
+        }
+        if ($publicationIds === []) {
+            return; // brak kanałów — nic do publikowania
+        }
+
+        $mutation = <<<'GQL'
+        mutation($id: ID!, $input: [PublicationInput!]!) {
+          publishablePublish(id: $id, input: $input) {
+            userErrors { field message }
+          }
+        }
+        GQL;
+
+        $input = array_map(static fn ($pid) => ['publicationId' => $pid], $publicationIds);
+
+        $data = $this->graphql($mutation, ['id' => $productId, 'input' => $input]);
+        $errors = $data['publishablePublish']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors (publish): '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+    }
+
+    private function filterImageUrls(array $urls): array
+    {
+        $allowed = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic', 'tiff'];
+
+        return array_values(array_filter($urls, static function ($url) use ($allowed) {
+            $url = (string) $url;
+            if ($url === '' || ! preg_match('#^https?://#i', $url)) {
+                return false;
+            }
+            // wyłuskaj ścieżkę bez parametrów zapytania i sprawdź rozszerzenie
+            $path = parse_url($url, PHP_URL_PATH) ?: $url;
+            $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+
+            return in_array($ext, $allowed, true);
+        }));
     }
 
     private function guardWrites(): void

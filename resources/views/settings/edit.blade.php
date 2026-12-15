@@ -89,9 +89,14 @@
                     </select>
                 </div>
                 <div class="field">
-                    <label>Próg akceptacji zmiany ceny (%)</label>
-                    <input type="number" step="0.1" name="price_change_approval_threshold" value="{{ old('price_change_approval_threshold', $settings->price_change_approval_threshold) }}">
-                    <p class="muted" style="font-size:13px;margin:6px 0 0">Zmiana ceny większa niż tyle % trafia do zakładki „Ceny" do ręcznego zatwierdzenia. Mniejsze wchodzą automatycznie.</p>
+                    <label>Próg promocji — spadek ceny (%)</label>
+                    <input type="number" step="0.1" name="promo_drop_threshold" value="{{ old('promo_drop_threshold', $settings->promo_drop_threshold ?? 20) }}">
+                    <p class="muted" style="font-size:13px;margin:6px 0 0">Gdy cena spadnie o więcej niż tyle %, produkt dostaje promocję: przekreśloną starą cenę (compare-at) i tag „promocja". Wzrost ceny zdejmuje promocję.</p>
+                </div>
+                <div class="field">
+                    <label>Próg raportu dużych zmian (%)</label>
+                    <input type="number" step="0.1" name="price_report_threshold" value="{{ old('price_report_threshold', $settings->price_report_threshold ?? 25) }}">
+                    <p class="muted" style="font-size:13px;margin:6px 0 0">Zmiana ceny (w górę lub w dół) większa niż tyle % trafia do raportu w zakładce „Ceny" — tylko do wglądu, cena i tak wchodzi automatycznie.</p>
                 </div>
             </div>
             <div>
@@ -170,6 +175,15 @@
             <label>Notka o terminie dostawy (doklejana do opisu, drobnym tekstem)</label>
             <input type="text" name="delivery_note" value="{{ old('delivery_note', $settings->delivery_note) }}" placeholder="Przybliżony termin dostawy: 5 dni roboczych.">
             <p class="muted" style="font-size:13px;margin:6px 0 0">Zostaw puste, jeśli nie chcesz doklejać. Kolekcje tworzą się automatycznie z kategorii pliku; taksonomia to kategoria Google/Shopify (ważna dla Merchant Center).</p>
+        </div>
+        <div class="field">
+            <label>Kanały sprzedaży dla nowych produktów (nazwy po przecinku)</label>
+            <input type="text" name="sales_channels" value="{{ old('sales_channels', $settings->sales_channels) }}" placeholder="Sklep online,Shop,Google & YouTube,Facebook & Instagram">
+            <p class="muted" style="font-size:13px;margin:6px 0 0">Na tych kanałach publikowane są nowe produkty ACTIVE. Nazwy muszą dokładnie odpowiadać kanałom w Shopify. Puste = wszystkie dostępne.</p>
+        </div>
+        <div class="field">
+            <label class="toggle"><input type="checkbox" name="draft_missing_products" value="1" @checked(old('draft_missing_products', $settings->draft_missing_products ?? true))> Sieroty (znikłe z pliku) ustawiaj jako wersja robocza (draft)</label>
+            <p class="muted" style="font-size:13px;margin:6px 0 0">Gdy włączone, produkty których nie ma już w pliku dostają stan 0 i są chowane ze sklepu (draft). Wykluczeni dostawcy (vidaXL, www.NELHOME.pl) są pomijani.</p>
         </div>
     </div>
 

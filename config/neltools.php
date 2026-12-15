@@ -7,6 +7,9 @@ return [
     'shopify' => [
         'shop_domain' => env('SHOPIFY_SHOP_DOMAIN'),
         'admin_access_token' => env('SHOPIFY_ADMIN_ACCESS_TOKEN'),
+        // Dane aplikacji — pozwalają aplikacji samodzielnie odnowić token po wygaśnięciu.
+        'client_id' => env('SHOPIFY_CLIENT_ID'),
+        'client_secret' => env('SHOPIFY_CLIENT_SECRET'),
         'api_version' => env('SHOPIFY_API_VERSION', '2026-04'),
         'location_id' => env('SHOPIFY_LOCATION_ID'),
         // Bezpiecznik: dopóki false, aplikacja NIGDY nie wykonuje zapisów do Shopify.

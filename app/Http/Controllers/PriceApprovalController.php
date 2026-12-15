@@ -3,73 +3,59 @@
 namespace App\Http\Controllers;
 
 use App\Models\PriceApproval;
-use App\Services\ShopifyClient;
-use Illuminate\Http\RedirectResponse;
+use App\Models\SyncRun;
 use Illuminate\Http\Request;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
-use Throwable;
 
 class PriceApprovalController extends Controller
 {
-    public function index(): View
+    public function index(Request $request): View
     {
-        $pending = PriceApproval::where('status', 'pending')->latest('id')->paginate(50);
+        // Raport zmian cen z ostatniej synchronizacji (informacyjny).
+        // Filtry: kierunek (wzrost/spadek/wszystko), min. % zmiany, sortowanie.
+        $direction = $request->query('direction', 'all'); // all | up | down
+        $minChange = (float) $request->query('min', 0);
+        $sort = $request->query('sort', 'change_desc'); // change_desc | change_asc | price_desc | price_asc
 
-        return view('prices.index', compact('pending'));
+        $query = PriceApproval::query()
+            ->whereIn('status', ['reported', 'seen']);
+
+        if ($direction === 'up') {
+            $query->where('change_percent', '>', 0);
+        } elseif ($direction === 'down') {
+            $query->where('change_percent', '<', 0);
+        }
+
+        if ($minChange > 0) {
+            $query->whereRaw('ABS(change_percent) >= ?', [$minChange]);
+        }
+
+        match ($sort) {
+            'change_asc' => $query->orderByRaw('ABS(change_percent) ASC'),
+            'price_desc' => $query->orderBy('new_price', 'desc'),
+            'price_asc' => $query->orderBy('new_price', 'asc'),
+            default => $query->orderByRaw('ABS(change_percent) DESC'),
+        };
+
+        $changes = $query->paginate(50)->withQueryString();
+
+        // Statystyki nagłówkowe
+        $stats = [
+            'total' => PriceApproval::whereIn('status', ['reported', 'seen'])->count(),
+            'up' => PriceApproval::whereIn('status', ['reported', 'seen'])->where('change_percent', '>', 0)->count(),
+            'down' => PriceApproval::whereIn('status', ['reported', 'seen'])->where('change_percent', '<', 0)->count(),
+            'biggest_drop' => PriceApproval::whereIn('status', ['reported', 'seen'])->min('change_percent'),
+            'biggest_rise' => PriceApproval::whereIn('status', ['reported', 'seen'])->max('change_percent'),
+        ];
+
+        return view('prices.index', compact('changes', 'stats', 'direction', 'minChange', 'sort'));
     }
 
-    public function approve(Request $request, PriceApproval $priceApproval, ShopifyClient $shopify): RedirectResponse
+    public function clear(): RedirectResponse
     {
-        if ($priceApproval->status !== 'pending') {
-            return back()->withErrors(['price' => 'Ta pozycja została już rozpatrzona.']);
-        }
+        PriceApproval::whereIn('status', ['reported', 'seen'])->delete();
 
-        if (! $shopify->writesEnabled()) {
-            return back()->withErrors(['price' => 'Zapisy do Shopify są wyłączone (dry-run). Włącz je, aby zatwierdzać ceny.']);
-        }
-
-        try {
-            $shopify->updateVariantPrice(
-                $priceApproval->shopify_product_id,
-                $priceApproval->shopify_variant_id,
-                $priceApproval->new_price,
-            );
-            $priceApproval->update(['status' => 'approved']);
-
-            return back()->with('status', "Cena zatwierdzona: {$priceApproval->sku} → {$priceApproval->new_price} zł.");
-        } catch (Throwable $e) {
-            return back()->withErrors(['price' => 'Błąd przy zapisie ceny: '.$e->getMessage()]);
-        }
-    }
-
-    public function reject(PriceApproval $priceApproval): RedirectResponse
-    {
-        if ($priceApproval->status === 'pending') {
-            $priceApproval->update(['status' => 'rejected']);
-        }
-
-        return back()->with('status', "Odrzucono zmianę ceny dla {$priceApproval->sku}.");
-    }
-
-    public function approveAll(ShopifyClient $shopify): RedirectResponse
-    {
-        if (! $shopify->writesEnabled()) {
-            return back()->withErrors(['price' => 'Zapisy do Shopify są wyłączone (dry-run).']);
-        }
-
-        $pending = PriceApproval::where('status', 'pending')->get();
-        $ok = 0;
-        $err = 0;
-        foreach ($pending as $p) {
-            try {
-                $shopify->updateVariantPrice($p->shopify_product_id, $p->shopify_variant_id, $p->new_price);
-                $p->update(['status' => 'approved']);
-                $ok++;
-            } catch (Throwable) {
-                $err++;
-            }
-        }
-
-        return back()->with('status', "Zatwierdzono {$ok} cen".($err ? ", błędy: {$err}" : '').'.');
+        return back()->with('status', 'Raport zmian cen wyczyszczony.');
     }
 }

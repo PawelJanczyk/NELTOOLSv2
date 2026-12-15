@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\ShopifyClient;
+use App\Services\ShopifyTokenManager;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -12,14 +13,19 @@ class ShopifyDoctor extends Command
 
     protected $description = 'Sprawdza połączenie z Shopify i wypisuje lokalizacje (Location ID) oraz liczbę produktów';
 
-    public function handle(ShopifyClient $shopify): int
+    private ShopifyTokenManager $tokens;
+
+    public function handle(ShopifyClient $shopify, ShopifyTokenManager $tokens): int
     {
+        $this->tokens = $tokens;
+
         $this->info('Diagnostyka połączenia z Shopify');
         $this->newLine();
 
         // 1. Konfiguracja
         $this->line('Domena sklepu:  '.(config('neltools.shopify.shop_domain') ?: '✗ BRAK'));
-        $this->line('Token Admin API: '.(config('neltools.shopify.admin_access_token') ? '✓ ustawiony' : '✗ BRAK'));
+        $this->line('Token Admin API: '.($this->tokens->currentToken() ? '✓ ustawiony' : '✗ BRAK'));
+        $this->line('Auto-odnawianie: '.($this->tokens->canRefresh() ? '✓ włączone (client_id+secret w .env)' : '✗ wyłączone — dodaj SHOPIFY_CLIENT_ID i SHOPIFY_CLIENT_SECRET'));
         $this->line('Wersja API:      '.config('neltools.shopify.api_version'));
         $configuredLocation = config('neltools.shopify.location_id');
         $this->line('Location ID (.env): '.($configuredLocation ?: '✗ BRAK / puste'));

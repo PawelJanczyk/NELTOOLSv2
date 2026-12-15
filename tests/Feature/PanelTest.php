@@ -65,7 +65,8 @@ class PanelTest extends TestCase
             'margin_percent' => 40,
             'rounding_mode' => 'ending_099',
             'price_mode_existing' => 'report_only',
-            'price_change_approval_threshold' => 10,
+            'promo_drop_threshold' => 20,
+            'price_report_threshold' => 25,
             'new_product_status' => 'draft',
             'max_new_products_per_run' => 0,
             'allow_active_publish' => '0',
@@ -128,4 +129,27 @@ class PanelTest extends TestCase
         $this->assertStringContainsString('EXP1', $content);
         $this->assertStringContainsString('114.99', $content);
     }
+
+    public function test_prices_report_page_renders(): void
+    {
+        $this->withSession(['admin_authenticated' => true]);
+        \App\Models\PriceApproval::create([
+            'sku' => 'X1', 'status' => 'reported',
+            'shopify_product_id' => 'gid://p/1', 'shopify_variant_id' => 'gid://v/1',
+            'title' => 'Test', 'old_price' => 100, 'new_price' => 60, 'change_percent' => -40,
+        ]);
+        $this->get('/prices')->assertOk()->assertSee('Raport zmian cen');
+        $this->get('/prices?direction=down')->assertOk()->assertSee('X1');
+    }
+
+
+    public function test_product_history_page_renders(): void
+    {
+        $this->withSession(['admin_authenticated' => true]);
+        // pusty stan — strona działa bez SKU
+        $this->get('/history')->assertOk()->assertSee('Historia produktu');
+        // z SKU bez danych — komunikat o braku historii
+        $this->get('/history?sku=NIEISTNIEJE')->assertOk()->assertSee('Brak historii');
+    }
+
 }

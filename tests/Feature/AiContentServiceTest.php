@@ -84,4 +84,29 @@ class AiContentServiceTest extends TestCase
         $this->expectExceptionMessage('OPENAI_API_KEY');
         $ai->generate(['sku' => 'X'], ['title' => true, 'description' => false]);
     }
+
+    public function test_pick_category_chooses_from_candidates(): void
+    {
+        Http::fake([
+            'api.openai.com/*' => Http::response([
+                'choices' => [['message' => ['content' => json_encode(['choice' => 2])]]],
+                'usage' => ['prompt_tokens' => 50, 'completion_tokens' => 5],
+            ], 200),
+        ]);
+
+        $ai = new AiContentService();
+        $candidates = [
+            ['id' => 'gid://shopify/TaxonomyCategory/tg-5-23-8-6', 'full_name' => 'Mini Trampolines'],
+            ['id' => 'gid://shopify/TaxonomyCategory/tg-3-14', 'full_name' => 'Outdoor > Trampolines'],
+        ];
+        $id = $ai->pickCategory('Trampolina ogrodowa 366 cm', 'Duza trampolina do ogrodu', $candidates);
+        $this->assertSame('gid://shopify/TaxonomyCategory/tg-3-14', $id);
+    }
+
+    public function test_pick_category_single_candidate_skips_ai(): void
+    {
+        $ai = new AiContentService();
+        $id = $ai->pickCategory('X', 'Y', [['id' => 'gid://only', 'full_name' => 'Only']]);
+        $this->assertSame('gid://only', $id);
+    }
 }

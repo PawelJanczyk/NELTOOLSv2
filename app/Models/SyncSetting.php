@@ -20,7 +20,10 @@ class SyncSetting extends Model
         'auto_taxonomy' => 'boolean',
         'save_seo_meta' => 'boolean',
         'price_change_approval_threshold' => 'float',
+        'promo_drop_threshold' => 'float',
+        'price_report_threshold' => 'float',
         'set_stock_zero_for_missing' => 'boolean',
+        'draft_missing_products' => 'boolean',
         'archive_missing_auto' => 'boolean',
         'schedule_enabled' => 'boolean',
     ];

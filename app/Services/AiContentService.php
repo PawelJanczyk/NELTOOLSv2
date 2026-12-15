@@ -79,6 +79,7 @@ class AiContentService
                 : null,
             'meta_title' => isset($decoded['meta_title']) ? mb_substr(trim((string) $decoded['meta_title']), 0, 70) : null,
             'meta_description' => isset($decoded['meta_description']) ? mb_substr(trim((string) $decoded['meta_description']), 0, 160) : null,
+            'taxonomy_query' => isset($decoded['taxonomy_query']) ? trim((string) $decoded['taxonomy_query']) : null,
             'usage' => $usage,
         ];
     }
@@ -109,6 +110,64 @@ class AiContentService
         $usd = ($inputTokens / 1_000_000 * $priceIn) + ($outputTokens / 1_000_000 * $priceOut);
 
         return round($usd * $usdPln, 4);
+    }
+
+    /**
+     * Wybiera najtrafniejszą kategorię z listy kandydatów Shopify.
+     * Zwraca ID wybranej kategorii albo null.
+     *
+     * @param array<int, array{id: string, full_name: string}> $candidates
+     */
+    public function pickCategory(string $productTitle, string $productDescription, array $candidates): ?string
+    {
+        if (! $this->isConfigured() || $candidates === []) {
+            return null;
+        }
+        if (count($candidates) === 1) {
+            return $candidates[0]['id'];
+        }
+
+        $list = [];
+        foreach ($candidates as $i => $c) {
+            $list[] = ($i + 1).'. '.$c['full_name'];
+        }
+        $listStr = implode("\n", $list);
+
+        $system = 'Jesteś klasyfikatorem produktów. Wybierz JEDNĄ, najtrafniejszą kategorię z listy '
+            .'dla podanego produktu. Zwróć wyłącznie JSON: {"choice": NUMER} — numer z listy. '
+            .'Jeśli żadna nie pasuje dobrze, zwróć {"choice": 0}.';
+
+        $user = "Produkt: {$productTitle}\nOpis: ".mb_substr(strip_tags($productDescription), 0, 300)
+            ."\n\nKategorie:\n{$listStr}";
+
+        try {
+            $response = Http::withToken((string) config('neltools.openai.api_key'))
+                ->acceptJson()->timeout(30)
+                ->post('https://api.openai.com/v1/chat/completions', [
+                    'model' => $this->model(),
+                    'response_format' => ['type' => 'json_object'],
+                    'messages' => [
+                        ['role' => 'system', 'content' => $system],
+                        ['role' => 'user', 'content' => $user],
+                    ],
+                ]);
+
+            if ($response->failed()) {
+                return $candidates[0]['id']; // fallback: pierwszy kandydat
+            }
+
+            $content = $response->json('choices.0.message.content') ?? '';
+            $decoded = json_decode($content, true);
+            $choice = (int) ($decoded['choice'] ?? 0);
+
+            if ($choice >= 1 && $choice <= count($candidates)) {
+                return $candidates[$choice - 1]['id'];
+            }
+
+            return null; // AI uznało, że żadna nie pasuje
+        } catch (\Throwable) {
+            return $candidates[0]['id'] ?? null;
+        }
     }
 
     private function systemPrompt(array $what): string
@@ -142,6 +201,13 @@ class AiContentService
         - "meta_description": SEO, do 155 znaków, po polsku.
         T;
         }
+
+        // Zawsze prosimy o angielską frazę kategorii do taksonomii Shopify (jest anglojęzyczna)
+        $tasks[] = <<<'T'
+        - "taxonomy_query": 1-3 słowa PO ANGIELSKU nazywające typ produktu do wyszukania
+          w taksonomii Shopify (np. "Trampolines", "Dumbbells", "Bookcases", "Office Chairs").
+          To ma być ogólna nazwa kategorii produktu, nie cała nazwa produktu.
+        T;
 
         $tasksStr = implode("\n", $tasks);
 

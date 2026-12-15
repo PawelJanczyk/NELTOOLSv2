@@ -21,6 +21,11 @@ use Throwable;
  */
 class SongmicsSyncService
 {
+    /** Tag oznaczający produkt w promocji. */
+    public const PROMO_TAG = 'promocja';
+
+    public const PROMO_TAG_LC = 'promocja';
+
     public function __construct(
         private readonly SongmicsCsvParser $parser,
         private readonly PriceCalculator $calculator,
@@ -192,38 +197,69 @@ class SongmicsSyncService
             $priceDiffers = $shopPrice !== null && $variant['price'] !== null
                 && abs($variant['price'] - $shopPrice) >= 0.01;
 
-            // Czy zmiana ceny przekracza próg akceptacji?
-            $priceChangePercent = 0.0;
-            $needsApproval = false;
-            if ($priceDiffers && $variant['price'] > 0) {
-                $priceChangePercent = abs(($shopPrice - $variant['price']) / $variant['price'] * 100);
-                $threshold = (float) $settings->price_change_approval_threshold;
-                $needsApproval = $threshold > 0 && $priceChangePercent > $threshold;
-            }
-
             if ($settings->update_stock_existing && $stockDiffers) {
                 $action = 'update_stock';
             }
-            if ($settings->price_mode_existing === 'update' && $priceDiffers) {
-                if ($needsApproval) {
-                    // Duża zmiana ceny → kolejka akceptacji, NIE aktualizuj automatycznie
-                    $action = $action === 'update_stock' ? 'update_stock_price_pending' : 'price_pending';
-                    if (! $dryRun) {
-                        \App\Models\PriceApproval::updateOrCreate(
-                            ['sku' => $item['sku'], 'status' => 'pending'],
-                            [
-                                'shopify_product_id' => $variant['product_id'],
-                                'shopify_variant_id' => $variant['variant_id'],
-                                'title' => $item['title'] ?? $variant['product_title'] ?? null,
-                                'old_price' => $variant['price'],
-                                'new_price' => $shopPrice,
-                                'change_percent' => round($priceChangePercent, 2),
-                            ],
-                        );
-                    }
-                    $counters['price_pending'] = ($counters['price_pending'] ?? 0) + 1;
-                } else {
-                    $action = $action === 'update_stock' ? 'update_stock_and_price' : 'update_price';
+
+            // NOWA LOGIKA CEN (ochrona marży):
+            // - każda zmiana ceny wchodzi AUTOMATYCZNIE (rosnąca chroni przed sprzedażą pod kosztem),
+            // - spadek > PROMO_THRESHOLD → promocja: compare_at = stara cena (przekreślona) + tag,
+            // - wzrost przy aktywnej promocji → zdejmij promocję (wyczyść compare_at, usuń tag),
+            // - zmiana > REPORT_THRESHOLD (góra/dół) → tylko raport, bez blokady.
+            if ($settings->price_mode_existing === 'update' && $priceDiffers && $variant['price'] > 0) {
+                $oldShopPrice = (float) $variant['price'];
+                $currentCompareAt = $variant['compare_at_price'] ?? null;
+                $tags = array_map('mb_strtolower', $variant['tags'] ?? []);
+                $isOnPromo = $currentCompareAt !== null && $currentCompareAt > 0
+                    && in_array(self::PROMO_TAG_LC, $tags, true);
+
+                // Baza odniesienia: przy aktywnej promocji porównujemy z compare_at (ceną sprzed promocji),
+                // nie z bieżącą (promocyjną) — inaczej każdy wzrost natychmiast zdejmowałby promocję.
+                $referencePrice = $isOnPromo ? (float) $currentCompareAt : $oldShopPrice;
+                $changePct = ($shopPrice - $referencePrice) / $referencePrice * 100;
+                $priceChangePercent = abs($changePct);
+
+                $promoThreshold = (float) ($settings->promo_drop_threshold ?? 20);
+                $reportThreshold = (float) ($settings->price_report_threshold ?? 25);
+
+                // Domyślnie: zwykła aktualizacja ceny (bez ruszania compare_at).
+                $promoAction = 'none'; // none | set_promo | clear_promo
+                $compareAtToSet = null;
+
+                if ($changePct < 0 && $priceChangePercent > $promoThreshold) {
+                    // Spadek > próg → włącz/utrzymaj promocję.
+                    // Wariant A: compare_at trzyma pierwotną cenę sprzed promocji.
+                    $compareAtToSet = $isOnPromo ? (float) $currentCompareAt : $oldShopPrice;
+                    $promoAction = 'set_promo';
+                } elseif ($changePct > 0 && $isOnPromo) {
+                    // Wzrost przy aktywnej promocji → zdejmij promocję.
+                    $promoAction = 'clear_promo';
+                } elseif ($isOnPromo && $changePct < 0 && $priceChangePercent <= $promoThreshold) {
+                    // Nadal spadek, ale już nie tak głęboki — utrzymujemy promocję z oryginalnym compare_at.
+                    $compareAtToSet = (float) $currentCompareAt;
+                    $promoAction = 'set_promo';
+                }
+
+                $item['_promo_action'] = $promoAction;
+                $item['_compare_at'] = $compareAtToSet;
+                $item['_change_pct'] = round($changePct, 2);
+
+                $action = $action === 'update_stock' ? 'update_stock_and_price' : 'update_price';
+
+                // Raport dużych zmian (>25%) — informacyjnie, bez blokady.
+                if ($priceChangePercent > $reportThreshold && ! $dryRun) {
+                    \App\Models\PriceApproval::updateOrCreate(
+                        ['sku' => $item['sku'], 'status' => 'reported'],
+                        [
+                            'shopify_product_id' => $variant['product_id'],
+                            'shopify_variant_id' => $variant['variant_id'],
+                            'title' => $item['title'] ?? $variant['product_title'] ?? null,
+                            'old_price' => $oldShopPrice,
+                            'new_price' => $shopPrice,
+                            'change_percent' => round($changePct, 2),
+                        ],
+                    );
+                    $counters['price_reported'] = ($counters['price_reported'] ?? 0) + 1;
                 }
             }
             if ($priceDiffers) {
@@ -249,56 +285,35 @@ class SongmicsSyncService
         if (! $dryRun) {
             try {
                 if (in_array($action, ['update_stock', 'update_stock_and_price', 'update_stock_price_pending'], true) && $variant['inventory_item_id']) {
-                    $this->shopify->setInventoryQuantity($variant['inventory_item_id'], $item['stock']);
+                    // changeFromQuantity=null → opt-out (nadpisujemy stanem z pliku niezależnie od bieżącego)
+                    $this->shopify->setInventoryQuantity($variant['inventory_item_id'], $item['stock'], null);
                     $stockAfter = $item['stock'];
                     $counters['stock_updated']++;
                     $executed = true;
                 }
                 if (in_array($action, ['update_price', 'update_stock_and_price'], true)) {
-                    $this->shopify->updateVariantPrice($variant['product_id'], $variant['variant_id'], $shopPrice);
+                    $promoAction = $item['_promo_action'] ?? 'none';
+                    $compareAt = $item['_compare_at'] ?? null;
+
+                    if ($promoAction === 'set_promo') {
+                        // cena + compare_at (przekreślona stara cena)
+                        $this->shopify->updateVariantPrice($variant['product_id'], $variant['variant_id'], $shopPrice, $compareAt, true);
+                        $this->shopify->addProductTags($variant['product_id'], [self::PROMO_TAG]);
+                        $counters['promo_set'] = ($counters['promo_set'] ?? 0) + 1;
+                    } elseif ($promoAction === 'clear_promo') {
+                        // wyczyść przekreślenie + usuń tag
+                        $this->shopify->updateVariantPrice($variant['product_id'], $variant['variant_id'], $shopPrice, null, true);
+                        $this->shopify->removeProductTags($variant['product_id'], [self::PROMO_TAG]);
+                        $counters['promo_cleared'] = ($counters['promo_cleared'] ?? 0) + 1;
+                    } else {
+                        // zwykła zmiana ceny, nie dotykamy compare_at
+                        $this->shopify->updateVariantPrice($variant['product_id'], $variant['variant_id'], $shopPrice);
+                    }
                     $priceAfter = $shopPrice;
                     $executed = true;
                 }
                 if (in_array($action, ['create_draft', 'create_active'], true)) {
-                    $aiContent = $this->maybeGenerateAi($item, $settings, $counters);
-                    $content = $this->contentBuilder->build($item, $settings, $aiContent);
-
-                    // Kolekcje: utwórz/dopasuj na podstawie kategorii z pliku
-                    $collectionIds = [];
-                    if ($settings->create_collections && ($content['category_raw'] ?? '') !== '') {
-                        try {
-                            $collectionIds[] = $this->shopify->ensureCollection($this->collectionName($content['category_raw']));
-                        } catch (Throwable $e) {
-                            // brak kolekcji nie blokuje tworzenia produktu
-                        }
-                    }
-
-                    // Taksonomia Shopify (auto)
-                    $categoryId = null;
-                    if ($settings->auto_taxonomy) {
-                        $categoryId = $this->shopify->suggestTaxonomyCategory(
-                            $content['title'].' '.($content['category_raw'] ?? '')
-                        );
-                    }
-
-                    $created = $this->shopify->createProduct([
-                        'title' => $content['title'],
-                        'body_html' => $content['body_html'],
-                        'vendor' => 'NELHOME.pl',
-                        'product_type' => $content['product_type'],
-                        'tags' => $content['tags'],
-                        'status' => $content['status'],
-                        'sku' => $item['sku'],
-                        'barcode' => $item['ean'] ?? null,
-                        'price' => $shopPrice ?? 0.0,
-                        'compare_at_price' => null,
-                        'inventory' => (int) ($item['stock'] ?? 0),
-                        'images' => $item['images'] ?? [],
-                        'category_id' => $categoryId,
-                        'seo_title' => $settings->save_seo_meta ? ($content['seo_title'] ?? null) : null,
-                        'seo_description' => $settings->save_seo_meta ? ($content['seo_description'] ?? null) : null,
-                        'collection_ids' => $collectionIds,
-                    ]);
+                    $created = $this->createSingleProduct($item, $settings, $shopPrice, $counters);
                     $item['shopify_variant'] = [
                         'product_id' => $created['product_id'],
                         'variant_id' => $created['variant_id'],
@@ -385,6 +400,7 @@ class SongmicsSyncService
                 $content['meta_title'] = $result['meta_title'] ?? null;
                 $content['meta_description'] = $result['meta_description'] ?? null;
             }
+            $content['taxonomy_query'] = $result['taxonomy_query'] ?? null;
 
             return $content === [] ? null : $content;
         } catch (Throwable $e) {
@@ -393,6 +409,79 @@ class SongmicsSyncService
 
             return null;
         }
+    }
+
+    /**
+     * Tworzy pojedynczy produkt w Shopify (AI + kolekcje + taksonomia + SEO).
+     * Wspólne dla synchronizacji i masowego importu.
+     *
+     * @param array<string, mixed> $item  produkt z parsera
+     * @param array<string, mixed> $counters  licznik (przez referencję)
+     * @return array{product_id: string, variant_id: string, handle: string, status: string}
+     */
+    public function createSingleProduct(array $item, SyncSetting $settings, ?float $shopPrice, array &$counters): array
+    {
+        $aiContent = $this->maybeGenerateAi($item, $settings, $counters);
+        $content = $this->contentBuilder->build($item, $settings, $aiContent);
+
+        // Kolekcje: utwórz/dopasuj na podstawie kategorii z pliku
+        $collectionIds = [];
+        if ($settings->create_collections && ($content['category_raw'] ?? '') !== '') {
+            try {
+                $collectionIds[] = $this->shopify->ensureCollection($this->collectionName($content['category_raw']));
+            } catch (Throwable $e) {
+                // brak kolekcji nie blokuje tworzenia produktu
+            }
+        }
+
+        // Taksonomia Shopify — AI wybiera trafną kategorię z listy kandydatów.
+        $categoryId = null;
+        if ($settings->auto_taxonomy) {
+            $taxQuery = ($aiContent['taxonomy_query'] ?? null)
+                ?: ($content['category_raw'] ?? '')
+                ?: $content['title'];
+            $candidates = $this->shopify->taxonomyCandidates($taxQuery);
+            if ($candidates !== []) {
+                $categoryId = $this->ai->isConfigured()
+                    ? $this->ai->pickCategory($content['title'], $content['body_html'], $candidates)
+                    : ($candidates[0]['id'] ?? null);
+            }
+        }
+
+        $created = $this->shopify->createProduct([
+            'title' => $content['title'],
+            'body_html' => $content['body_html'],
+            'vendor' => 'NELHOME.pl',
+            'product_type' => $content['product_type'],
+            'tags' => $content['tags'],
+            'status' => $content['status'],
+            'sku' => $item['sku'],
+            'barcode' => $item['ean'] ?? null,
+            'price' => $shopPrice ?? 0.0,
+            'compare_at_price' => null,
+            'inventory' => (int) ($item['stock'] ?? 0),
+            'images' => $item['images'] ?? [],
+            'category_id' => $categoryId,
+            'seo_title' => $settings->save_seo_meta ? ($content['seo_title'] ?? null) : null,
+            'seo_description' => $settings->save_seo_meta ? ($content['seo_description'] ?? null) : null,
+            'collection_ids' => $collectionIds,
+        ]);
+
+        $created['status'] = $content['status'];
+
+        // Publikacja na kanałach sprzedaży (Online Store itd.) — produkt ACTIVE
+        // musi być jawnie opublikowany, inaczej nie pojawi się w sklepie.
+        if ($content['status'] === 'ACTIVE') {
+            try {
+                $channelNames = array_filter(array_map('trim', explode(',', (string) ($settings->sales_channels ?? ''))));
+                $publicationIds = $this->shopify->resolvePublicationIds($channelNames);
+                $this->shopify->publishProduct($created['product_id'], $publicationIds);
+            } catch (Throwable $e) {
+                // publikacja nieudana nie może zniweczyć całego produktu
+            }
+        }
+
+        return $created;
     }
 
     /** Wyciąga czytelną nazwę kolekcji z kategorii pliku (ostatni segment ścieżki). */
@@ -422,29 +511,49 @@ class SongmicsSyncService
         );
         $tracker->update(['last_missing_date' => today()]);
 
+        // Zerowanie stanu: gdy włączone i produkt ma jeszcze stan > 0.
         $needsZeroing = $settings->set_stock_zero_for_missing
-            && ! $tracker->stock_zeroed
             && ($variant['inventory_quantity'] ?? 0) > 0;
 
-        if ($needsZeroing) {
-            $action = 'set_stock_zero';
+        // Draftowanie: gdy włączone i produkt nie jest jeszcze draftem.
+        $currentStatus = strtoupper((string) ($variant['status'] ?? ''));
+        $needsDrafting = ($settings->draft_missing_products ?? false)
+            && $currentStatus !== 'DRAFT'
+            && ($variant['product_id'] ?? null);
+
+        if ($needsZeroing || $needsDrafting) {
+            $actions = [];
             if (! $dryRun) {
                 try {
-                    if ($variant['inventory_item_id']) {
-                        $this->shopify->setInventoryQuantity($variant['inventory_item_id'], 0);
+                    if ($needsZeroing && $variant['inventory_item_id']) {
+                        $this->shopify->setInventoryQuantity($variant['inventory_item_id'], 0, null);
                         $tracker->update(['stock_zeroed' => true]);
                         $stockAfter = 0;
-                        $executed = true;
-                        $counters['set_stock_zero']++;
+                        $counters['set_stock_zero'] = ($counters['set_stock_zero'] ?? 0) + 1;
+                        $actions[] = 'zero';
                     }
+                    if ($needsDrafting) {
+                        $this->shopify->setProductStatus($variant['product_id'], 'DRAFT');
+                        $counters['drafted_missing'] = ($counters['drafted_missing'] ?? 0) + 1;
+                        $actions[] = 'draft';
+                    }
+                    $executed = $actions !== [];
                 } catch (Throwable $e) {
                     $error = $e->getMessage();
                     $counters['errors']++;
                 }
             } else {
-                $stockAfter = 0;
-                $counters['set_stock_zero']++;
+                if ($needsZeroing) {
+                    $stockAfter = 0;
+                    $counters['set_stock_zero'] = ($counters['set_stock_zero'] ?? 0) + 1;
+                    $actions[] = 'zero';
+                }
+                if ($needsDrafting) {
+                    $counters['drafted_missing'] = ($counters['drafted_missing'] ?? 0) + 1;
+                    $actions[] = 'draft';
+                }
             }
+            $action = $actions === [] ? 'none' : implode('+', $actions);
         }
 
         SyncProduct::create([

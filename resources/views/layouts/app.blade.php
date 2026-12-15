@@ -101,11 +101,10 @@
                 <a href="{{ route('dashboard') }}" class="{{ request()->routeIs('dashboard') ? 'active' : '' }}">Dashboard</a>
                 <a href="{{ route('sync.index') }}" class="{{ request()->routeIs('sync.*') ? 'active' : '' }}">Synchronizacja</a>
                 <a href="{{ route('reports.index') }}" class="{{ request()->routeIs('reports.*') ? 'active' : '' }}">Raporty</a>
-                @php($pendingPrices = \App\Models\PriceApproval::where('status','pending')->count())
                 <a href="{{ route('prices.index') }}" class="{{ request()->routeIs('prices.*') ? 'active' : '' }}">
-                    <span>Ceny</span>
-                    @if($pendingPrices > 0)<span class="badge missing_from_csv" style="margin-left:4px">{{ $pendingPrices }}</span>@endif
+                    <span>Zmiany cen</span>
                 </a>
+                <a href="{{ route('history.index') }}" class="{{ request()->routeIs('history.*') ? 'active' : '' }}">Historia produktu</a>
                 <a href="{{ route('settings.edit') }}" class="{{ request()->routeIs('settings.*') ? 'active' : '' }}">Ustawienia</a>
             </nav>
             <form method="POST" action="{{ route('logout') }}">

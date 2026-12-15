@@ -106,10 +106,10 @@ class SongmicsSyncFlowTest extends TestCase
         $this->assertSame('needs_decision', $diff->action);
         $this->assertSame('ean', $diff->match_method);
 
-        // zniknięty z CSV → stock 0 (w dry-run tylko zaplanowane)
+        // zniknięty z CSV → stock 0 + draft (w dry-run tylko zaplanowane)
         $gone = SyncProduct::where('sku', 'GONE1')->first();
         $this->assertSame('missing_from_csv', $gone->comparison_status);
-        $this->assertSame('set_stock_zero', $gone->action);
+        $this->assertSame('zero+draft', $gone->action);
         $this->assertSame(0, $gone->shopify_stock_after);
         $this->assertFalse($gone->executed);
 

@@ -55,43 +55,37 @@ class PriceApprovalFlowTest extends TestCase
         ]);
     }
 
-    public function test_large_price_change_goes_to_approval_queue(): void
+    public function test_large_price_increase_applies_and_is_reported(): void
     {
-        // CSV cena 100 → sklep: 100×0.82×1.3 = 106.60. Shopify ma 50 → zmiana +113% > 10%
+        // Cena rośnie mocno (Shopify 50 → nowa wyższa). Ma wejść AUTOMATYCZNIE + trafić do raportu.
         $this->fakeShopifyWithVariant(50.00);
         SyncSetting::current()->update([
             'price_mode_existing' => 'update',
-            'price_change_approval_threshold' => 10,
+            'price_report_threshold' => 25,
             'update_stock_existing' => true,
         ]);
 
         app(SongmicsSyncService::class)->syncFromFile($this->csvWithPrice('PROD1', 100.00, 8), 'test.csv');
 
-        // cena trafiła do kolejki, NIE została wysłana jako mutacja ceny
-        $this->assertSame(1, PriceApproval::where('status', 'pending')->count());
-        $approval = PriceApproval::first();
-        $this->assertSame('PROD1', $approval->sku);
-        $this->assertSame(50.0, $approval->old_price);
-        $this->assertSame(106.60, $approval->new_price);
-
-        // stan MA być zaktualizowany mimo wstrzymanej ceny
-        Http::assertSent(fn ($r) => str_contains($r->data()['query'] ?? '', 'inventorySetQuantities'));
-        // cena NIE wysłana automatycznie
-        Http::assertNotSent(fn ($r) => str_contains($r->data()['query'] ?? '', 'productVariantsBulkUpdate'));
+        // cena WYSŁANA automatycznie (ochrona marży)
+        Http::assertSent(fn ($r) => str_contains($r->data()['query'] ?? '', 'productVariantsBulkUpdate'));
+        // duża zmiana → wpis raportowy (status 'reported', nie 'pending')
+        $this->assertSame(1, PriceApproval::where('status', 'reported')->count());
+        $this->assertSame(0, PriceApproval::where('status', 'pending')->count());
     }
 
     public function test_small_price_change_applies_automatically(): void
     {
-        // Shopify ma 105 → zmiana do 106.60 = ~1.5% < 10% → automat
+        // Mała zmiana → automat, bez raportu
         $this->fakeShopifyWithVariant(105.00);
         SyncSetting::current()->update([
             'price_mode_existing' => 'update',
-            'price_change_approval_threshold' => 10,
+            'price_report_threshold' => 25,
         ]);
 
         app(SongmicsSyncService::class)->syncFromFile($this->csvWithPrice('PROD1', 100.00, 8), 'test.csv');
 
-        $this->assertSame(0, PriceApproval::where('status', 'pending')->count());
+        $this->assertSame(0, PriceApproval::where('status', 'reported')->count());
         Http::assertSent(fn ($r) => str_contains($r->data()['query'] ?? '', 'productVariantsBulkUpdate'));
     }
 }
