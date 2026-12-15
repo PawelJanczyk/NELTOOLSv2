@@ -103,9 +103,29 @@ main() {
       mysql|mariadb)
         local DUMP_BIN; DUMP_BIN="$(command -v mysqldump || command -v mariadb-dump || true)"
         [ -n "$DUMP_BIN" ] || fail "brak mysqldump na serwerze; migracje wstrzymane, nic nie zmieniono"
-        MYSQL_PWD="$DB_PASS" "$DUMP_BIN" --single-transaction --quick --no-tablespaces \
-          -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" "$DB_NAME" | gzip > "$DB_BACKUP" \
-          || fail "kopia bazy nie powiodła się; migracje wstrzymane, nic nie zmieniono"
+        # Aplikacja łączy się z bazą przez PHP; mysqldump może zostać rozpoznany przez serwer bazy
+        # inaczej (np. jako '::1' zamiast 'localhost'). Próbujemy po kolei: jak w .env, przez gniazdo
+        # lokalne (localhost), przez 127.0.0.1. Pierwsza udana kopia wygrywa.
+        local dump_ok=""
+        local -a variants=("-h $DB_HOST -P ${DB_PORT:-3306}")
+        case "$DB_HOST" in
+          localhost|127.0.0.1|::1|"") variants+=("" "--protocol=TCP -h 127.0.0.1 -P ${DB_PORT:-3306}") ;;
+        esac
+        local v
+        for v in "${variants[@]}"; do
+          # shellcheck disable=SC2086
+          if MYSQL_PWD="$DB_PASS" "$DUMP_BIN" --single-transaction --quick --no-tablespaces \
+               $v -u "$DB_USER" "$DB_NAME" 2>"$BACKUP_DIR/.dump-err" | gzip > "$DB_BACKUP"; then
+            dump_ok=1
+            break
+          fi
+          log "Próba kopii bazy (${v:-gniazdo lokalne}) nieudana: $(head -c 300 "$BACKUP_DIR/.dump-err")"
+        done
+        rm -f "$BACKUP_DIR/.dump-err"
+        if [ -z "$dump_ok" ]; then
+          rm -f "$DB_BACKUP"
+          fail "kopia bazy nie powiodła się; migracje wstrzymane, nic nie zmieniono"
+        fi
         ;;
       sqlite)
         cp "$DB_NAME" "$BACKUP_DIR/baza-$STAMP.sqlite" ;;
