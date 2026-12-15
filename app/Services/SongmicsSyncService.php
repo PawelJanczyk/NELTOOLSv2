@@ -26,6 +26,9 @@ class SongmicsSyncService
 
     public const PROMO_TAG_LC = 'promocja';
 
+    /** Ukryte oznaczenie dostawcy dla produktów z pliku Songmics (metapole nelhome.supplier). */
+    public const SUPPLIER = 'songmics';
+
     public function __construct(
         private readonly SongmicsCsvParser $parser,
         private readonly PriceCalculator $calculator,
@@ -116,9 +119,12 @@ class SongmicsSyncService
             // 3. Porównanie (z pominięciem obcych dostawców, np. vidaXL)
             $log && $log('Porównywanie…');
             $excludedVendors = $settings->excludedVendorsNormalized();
-            $matchResult = $this->matcher->match($csvProducts, $variants, $excludedVendors);
+            $matchResult = $this->matcher->match($csvProducts, $variants, $excludedVendors, self::SUPPLIER);
             if (($matchResult['excluded_count'] ?? 0) > 0) {
                 $log && $log('Pominięto wariantów obcych dostawców ('.implode(', ', $excludedVendors).'): '.$matchResult['excluded_count']);
+            }
+            if (($matchResult['skipped_other_supplier'] ?? 0) > 0) {
+                $log && $log('Brak w pliku, ale bez oznaczenia Songmics (nie ruszamy): '.$matchResult['skipped_other_supplier']);
             }
 
             // 4. Wyliczenie cen + zapis raportu + wyznaczenie akcji
@@ -154,6 +160,11 @@ class SongmicsSyncService
                 $cost = $this->ai->costFromUsagePln($counters['ai_input'], $counters['ai_output']);
                 $log && $log('AI: '.$counters['ai_input'].' + '.$counters['ai_output'].' tokenów, koszt ~'.number_format($cost, 2).' zł'
                     .(($counters['ai_errors'] ?? 0) > 0 ? ' (błędy AI: '.$counters['ai_errors'].')' : ''));
+            }
+
+            if (($counters['supplier_marked'] ?? 0) > 0) {
+                $log && $log(($dryRun ? 'Do oznaczenia' : 'Oznaczono').' jako Songmics (ukryte pole dostawcy): '.$counters['supplier_marked']
+                    .(($counters['supplier_mark_errors'] ?? 0) > 0 ? ' (błędy: '.$counters['supplier_mark_errors'].')' : ''));
             }
 
             $log && $log($dryRun
@@ -193,6 +204,7 @@ class SongmicsSyncService
 
         // Wyznaczenie akcji
         if ($status === 'existing') {
+            $this->ensureSupplierMark($variant, $dryRun, $counters);
             $stockDiffers = $variant['inventory_quantity'] !== $item['stock'];
             $priceDiffers = $shopPrice !== null && $variant['price'] !== null
                 && abs($variant['price'] - $shopPrice) >= 0.01;
@@ -452,6 +464,7 @@ class SongmicsSyncService
             'title' => $content['title'],
             'body_html' => $content['body_html'],
             'vendor' => 'NELHOME.pl',
+            'supplier' => self::SUPPLIER,
             'product_type' => $content['product_type'],
             'tags' => $content['tags'],
             'status' => $content['status'],
@@ -482,6 +495,37 @@ class SongmicsSyncService
         }
 
         return $created;
+    }
+
+    /**
+     * Produkt dopasowany do pliku Songmics, ale bez ukrytego oznaczenia dostawcy
+     * (np. utworzony przed wprowadzeniem oznaczeń) — dopisujemy oznaczenie raz na produkt.
+     * Błąd oznaczania nie przerywa synchronizacji.
+     */
+    private function ensureSupplierMark(?array $variant, bool $dryRun, array &$counters): void
+    {
+        $productId = $variant['product_id'] ?? null;
+        if ($productId === null || ($variant['supplier'] ?? null) !== null) {
+            return;
+        }
+        $counters['_supplier_seen'] ??= [];
+        if (isset($counters['_supplier_seen'][$productId])) {
+            return;
+        }
+        $counters['_supplier_seen'][$productId] = true;
+
+        if ($dryRun) {
+            $counters['supplier_marked'] = ($counters['supplier_marked'] ?? 0) + 1;
+
+            return;
+        }
+
+        try {
+            $this->shopify->setProductSupplier($productId, self::SUPPLIER);
+            $counters['supplier_marked'] = ($counters['supplier_marked'] ?? 0) + 1;
+        } catch (Throwable) {
+            $counters['supplier_mark_errors'] = ($counters['supplier_mark_errors'] ?? 0) + 1;
+        }
     }
 
     /** Wyciąga czytelną nazwę kolekcji z kategorii pliku (ostatni segment ścieżki). */

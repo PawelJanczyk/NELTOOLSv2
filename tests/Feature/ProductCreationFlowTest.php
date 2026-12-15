@@ -93,6 +93,61 @@ class ProductCreationFlowTest extends TestCase
             return $vars['input']['status'] === 'DRAFT'
                 && str_contains($vars['input']['descriptionHtml'] ?? '', 'NELHOME.pl to gwarancja');
         });
+
+        // nowy produkt dostaje ukryte oznaczenie dostawcy Songmics
+        Http::assertSent(function ($request) {
+            $mf = $request->data()['variables']['input']['metafields'][0] ?? null;
+
+            return $mf !== null
+                && $mf['namespace'] === 'nelhome'
+                && $mf['key'] === 'supplier'
+                && $mf['value'] === 'songmics';
+        });
+    }
+
+    public function test_existing_unmarked_product_gets_supplier_mark_once(): void
+    {
+        config([
+            'neltools.shopify.shop_domain' => 'test.myshopify.com',
+            'neltools.shopify.admin_access_token' => 'shpat_test',
+            'neltools.shopify.location_id' => 'gid://shopify/Location/1',
+            'neltools.shopify.enable_writes' => true,
+        ]);
+        SyncSetting::current()->update(['add_new_products' => false]);
+
+        $csv = $this->makeCsv(1);
+        $sku = app(\App\Services\SongmicsCsvParser::class)->parseFile($csv)['products'][0]['sku'];
+
+        Http::fake([
+            'test.myshopify.com/*' => function ($request) use ($sku) {
+                $query = $request->data()['query'] ?? '';
+                if (str_contains($query, 'productVariants(')) {
+                    return Http::response(['data' => ['productVariants' => [
+                        'pageInfo' => ['hasNextPage' => false, 'endCursor' => null],
+                        'nodes' => [[
+                            'id' => 'gid://shopify/ProductVariant/7', 'sku' => $sku, 'barcode' => null,
+                            'price' => '100.00', 'compareAtPrice' => null, 'inventoryQuantity' => 1, 'title' => 'Default',
+                            'inventoryItem' => ['id' => 'gid://shopify/InventoryItem/7'],
+                            'product' => ['id' => 'gid://shopify/Product/7', 'title' => 'Stary produkt', 'status' => 'ACTIVE', 'handle' => 'stary', 'supplier' => null],
+                        ]],
+                    ]]], 200);
+                }
+
+                return Http::response(['data' => [
+                    'metafieldsSet' => ['userErrors' => []],
+                    'inventorySetQuantities' => ['userErrors' => []],
+                    'productVariantsBulkUpdate' => ['userErrors' => []],
+                ]], 200);
+            },
+        ]);
+
+        app(SongmicsSyncService::class)->syncFromFile($csv, 'test.csv');
+
+        $marks = collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->data()['query'] ?? '', 'metafieldsSet'));
+        $this->assertCount(1, $marks);
+        $mf = $marks->first()[0]->data()['variables']['metafields'][0];
+        $this->assertSame('gid://shopify/Product/7', $mf['ownerId']);
+        $this->assertSame('songmics', $mf['value']);
     }
 
     public function test_limit_caps_creation_per_run(): void

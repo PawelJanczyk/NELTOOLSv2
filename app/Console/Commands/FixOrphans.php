@@ -49,7 +49,7 @@ class FixOrphans extends Command
             $this->line('Parsowanie i porównywanie ze sklepem…');
             $parsed = $parser->parseFile($path);
             $variants = $shopify->fetchAllVariants();
-            $result = $matcher->match($parsed['products'], $variants, $settings->excludedVendorsNormalized());
+            $result = $matcher->match($parsed['products'], $variants, $settings->excludedVendorsNormalized(), \App\Services\SongmicsSyncService::SUPPLIER);
 
             $orphans = $result['missing_from_csv'] ?? [];
             // tylko te, które mają jeszcze stan > 0 (jest co zerować) lub chcemy je zdraftować

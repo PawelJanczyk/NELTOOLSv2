@@ -166,4 +166,25 @@ class ProductMatcherTest extends TestCase
         $this->assertSame(0, $result['excluded_count']);
         $this->assertCount(1, $result['missing_from_csv']);
     }
+
+    public function test_only_supplier_limits_missing_to_marked_products(): void
+    {
+        $songmicsGone = $this->shopifyVariant(['sku' => 'GONE', 'barcode' => null, 'supplier' => 'songmics']);
+        $unmarked = $this->shopifyVariant(['sku' => 'OWN-1', 'barcode' => null, 'supplier' => null]);
+        $dropxl = $this->shopifyVariant(['sku' => 'DXL-1', 'barcode' => null, 'supplier' => 'dropxl']);
+
+        $result = $this->matcher->match([$this->csvProduct()], [$this->shopifyVariant(), $songmicsGone, $unmarked, $dropxl], [], 'songmics');
+
+        $this->assertCount(1, $result['missing_from_csv']);
+        $this->assertSame('GONE', $result['missing_from_csv'][0]['sku']);
+        $this->assertSame(2, $result['skipped_other_supplier']);
+    }
+
+    public function test_only_supplier_does_not_affect_matching_of_unmarked_products(): void
+    {
+        // Produkt Songmics bez oznaczenia (sprzed zmiany) nadal jest dopasowywany i aktualizowany.
+        $result = $this->matcher->match([$this->csvProduct()], [$this->shopifyVariant(['supplier' => null])], [], 'songmics');
+
+        $this->assertSame('existing', $result['matched'][0]['comparison_status']);
+    }
 }

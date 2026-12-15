@@ -67,7 +67,24 @@ class SongmicsSyncFlowTest extends TestCase
                         'price' => '199.99', 'compareAtPrice' => null,
                         'inventoryQuantity' => 8, 'title' => 'Default',
                         'inventoryItem' => ['id' => 'gid://shopify/InventoryItem/3'],
-                        'product' => ['id' => 'gid://shopify/Product/3', 'title' => 'Produkt wycofany', 'status' => 'ACTIVE', 'handle' => 'wycofany'],
+                        'product' => ['id' => 'gid://shopify/Product/3', 'title' => 'Produkt wycofany', 'status' => 'ACTIVE', 'handle' => 'wycofany', 'supplier' => ['value' => 'songmics']],
+                    ],
+                    [
+                        // Produkt spoza Songmics (np. inny dostawca) — brak w pliku, ale NIE wolno go ruszać.
+                        'id' => 'gid://shopify/ProductVariant/4',
+                        'sku' => 'OTHER1', 'barcode' => null,
+                        'price' => '69.00', 'compareAtPrice' => null,
+                        'inventoryQuantity' => 4, 'title' => 'Default',
+                        'inventoryItem' => ['id' => 'gid://shopify/InventoryItem/4'],
+                        'product' => ['id' => 'gid://shopify/Product/4', 'title' => 'Pudełko na zegarki', 'status' => 'ACTIVE', 'handle' => 'pudelko', 'supplier' => null],
+                    ],
+                    [
+                        'id' => 'gid://shopify/ProductVariant/5',
+                        'sku' => 'DXL-1', 'barcode' => null,
+                        'price' => '299.00', 'compareAtPrice' => null,
+                        'inventoryQuantity' => 2, 'title' => 'Default',
+                        'inventoryItem' => ['id' => 'gid://shopify/InventoryItem/5'],
+                        'product' => ['id' => 'gid://shopify/Product/5', 'title' => 'Produkt DropXL', 'status' => 'ACTIVE', 'handle' => 'dxl', 'supplier' => ['value' => 'dropxl']],
                     ],
                 ],
             ]]], 200),
@@ -112,6 +129,10 @@ class SongmicsSyncFlowTest extends TestCase
         $this->assertSame('zero+draft', $gone->action);
         $this->assertSame(0, $gone->shopify_stock_after);
         $this->assertFalse($gone->executed);
+
+        // Produkty bez oznaczenia Songmics (inny dostawca / bez oznaczenia) nie są ruszane
+        $this->assertNull(SyncProduct::where('sku', 'OTHER1')->first());
+        $this->assertNull(SyncProduct::where('sku', 'DXL-1')->first());
 
         // W dry-run NIE wolno wysłać żadnej mutacji do Shopify
         Http::assertNotSent(fn ($request) => str_contains($request->body(), 'mutation'));
