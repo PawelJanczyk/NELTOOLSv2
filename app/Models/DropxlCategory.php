@@ -15,5 +15,6 @@ class DropxlCategory extends Model
         'in_stock_count' => 'integer',
         'min_b2b_price' => 'float',
         'max_b2b_price' => 'float',
+        'markup_percent' => 'float',
     ];
 }
