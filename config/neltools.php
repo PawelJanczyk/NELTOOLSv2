@@ -31,4 +31,12 @@ return [
         'price_output_per_1m' => (float) env('OPENAI_PRICE_OUTPUT', 1.60),
         'usd_pln' => (float) env('OPENAI_USD_PLN', 4.0),
     ],
+
+    // Hurtownia DropXL (feed.vidaxl.io). Linki zawierają prywatny klucz — tylko w .env, nigdy w repo.
+    'dropxl' => [
+        'feed_url' => env('DROPXL_FEED_URL'),     // główny plik: vidaXL_pl_dropshipping.csv.zip (raz na dobę)
+        'offer_url' => env('DROPXL_OFFER_URL'),   // stany i ceny: vidaXL_pl_dropshipping_offer.csv (co godzinę)
+        'download_timeout' => (int) env('DROPXL_DOWNLOAD_TIMEOUT', 900),
+        'catalog_time' => env('DROPXL_CATALOG_TIME', '04:30'), // codzienne odświeżenie katalogu
+    ],
 ];

@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\DropXlController;
 use App\Http\Controllers\PriceApprovalController;
 use App\Http\Controllers\ProductHistoryController;
 use App\Http\Controllers\ReportController;
@@ -37,4 +38,8 @@ Route::middleware('admin')->group(function () {
     Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
     Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');
     Route::post('/settings/preview-price', [SettingsController::class, 'previewPrice'])->name('settings.preview');
+
+    // DropXL — katalog i wybór kategorii (bez zapisów do Shopify)
+    Route::get('/dropxl', [DropXlController::class, 'index'])->name('dropxl.index');
+    Route::post('/dropxl/kategorie', [DropXlController::class, 'saveSelection'])->name('dropxl.selection');
 });

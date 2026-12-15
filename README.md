@@ -31,6 +31,12 @@ Klient go nie widzi. Produkty z pliku Songmics są oznaczane przy tworzeniu, a s
 dostają oznaczenie przy pierwszej synchronizacji, w której zostaną dopasowane po SKU.
 Zerowanie stanu i draft „zniknionych z pliku” dotyczą WYŁĄCZNIE produktów oznaczonych `songmics`.
 
+## DropXL (w budowie)
+Etap 1: `php artisan dropxl:catalog` (codziennie o DROPXL_CATALOG_TIME) pobiera katalog z adresu
+`DROPXL_FEED_URL` (.env — link zawiera prywatny klucz), czyta ZIP strumieniowo (~430 tys. produktów,
+~1,5 min), buduje drzewo kategorii z licznikami i zapisuje produkty tylko z kategorii zaznaczonych
+w panelu (zakładka DropXL). Nic nie wysyła do Shopify. Wymaga rozszerzenia PHP `zip`.
+
 ## Zasady bezpieczeństwa (nie łamać!)
 - `SHOPIFY_ENABLE_WRITES=false` dopóki raporty dry-run nie zostaną zatwierdzone.
 - Żadnych duplikatów — porównanie po SKU/Origin SKU/EAN przed jakimkolwiek tworzeniem.
