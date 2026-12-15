@@ -28,3 +28,9 @@ Schedule::command('songmics:sync')
 
         return $now === $s->schedule_time_1 || ($s->schedule_time_2 && $now === $s->schedule_time_2);
     });
+
+// DropXL: codzienne odświeżenie katalogu (tylko lokalna baza, bez zmian w Shopify).
+Schedule::command('dropxl:catalog')
+    ->dailyAt((string) config('neltools.dropxl.catalog_time', '04:30'))
+    ->withoutOverlapping(180)
+    ->when(fn (): bool => (bool) config('neltools.dropxl.feed_url'));

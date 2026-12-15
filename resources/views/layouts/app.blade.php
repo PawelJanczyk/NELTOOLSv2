@@ -100,6 +100,7 @@
             <nav class="main">
                 <a href="{{ route('dashboard') }}" class="{{ request()->routeIs('dashboard') ? 'active' : '' }}">Dashboard</a>
                 <a href="{{ route('sync.index') }}" class="{{ request()->routeIs('sync.*') ? 'active' : '' }}">Synchronizacja</a>
+                <a href="{{ route('dropxl.index') }}" class="{{ request()->routeIs('dropxl.*') ? 'active' : '' }}">DropXL</a>
                 <a href="{{ route('reports.index') }}" class="{{ request()->routeIs('reports.*') ? 'active' : '' }}">Raporty</a>
                 <a href="{{ route('prices.index') }}" class="{{ request()->routeIs('prices.*') ? 'active' : '' }}">
                     <span>Zmiany cen</span>
