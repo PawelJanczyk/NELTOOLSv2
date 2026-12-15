@@ -33,4 +33,18 @@ Schedule::command('songmics:sync')
 Schedule::command('dropxl:catalog')
     ->dailyAt((string) config('neltools.dropxl.catalog_time', '04:30'))
     ->withoutOverlapping(180)
-    ->when(fn (): bool => (bool) config('neltools.dropxl.feed_url'));
+    ->runInBackground()
+    ->when(fn (): bool => app(\App\Services\DropXl\DropXlCatalogService::class)->isConfigured());
+
+// DropXL: synchronizacja zlecona przyciskiem w panelu — sprawdzane co minutę.
+Schedule::command('dropxl:catalog --queued')
+    ->everyMinute()
+    ->withoutOverlapping(180)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            return \App\Models\DropxlCatalogRun::where('status', 'queued')->exists();
+        } catch (\Throwable) {
+            return false;
+        }
+    });
