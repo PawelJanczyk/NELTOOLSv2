@@ -1,0 +1,121 @@
+name: Wdrożenie NELTOOLS
+
+# Przy pull requeście tylko testy (bez wdrożenia).
+# Wdraża na tools.kalame.pl po każdym wypchnięciu (np. połączeniu PR) do gałęzi produkcyjnej.
+# Ręcznie: zakładka Actions -> "Wdrożenie NELTOOLS" -> Run workflow
+#   tryb "wdroz"  - wdróż najnowszy kod,
+#   tryb "cofnij" - wróć do poprzedniej wersji (albo do commita podanego w polu "commit").
+
+on:
+  push:
+    branches:
+      - serwer-2026-12-15
+  pull_request:
+    branches:
+      - serwer-2026-12-15
+  workflow_dispatch:
+    inputs:
+      tryb:
+        description: "wdroz albo cofnij"
+        required: true
+        default: wdroz
+        type: choice
+        options:
+          - wdroz
+          - cofnij
+      commit:
+        description: "Tylko przy cofaniu: commit, do którego wrócić (puste = wersja sprzed ostatniego wdrożenia)"
+        required: false
+        default: ""
+
+concurrency:
+  group: wdrozenie-neltools
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  testy:
+    name: Testy
+    if: github.event_name != 'workflow_dispatch' || inputs.tryb == 'wdroz'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mbstring, pdo_sqlite, sqlite3, intl, zip
+          coverage: none
+
+      - name: Biblioteki PHP
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Konfiguracja testowa
+        run: |
+          cp .env.example .env 2>/dev/null || touch .env
+          php artisan key:generate --force
+
+      - name: Testy
+        run: php artisan test
+
+  wdrozenie:
+    name: Wdrożenie na serwer
+    needs: testy
+    # Cofanie nie czeka na testy (job "testy" jest wtedy pominięty).
+    if: always() && github.event_name != 'pull_request' && (needs.testy.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tryb == 'cofnij'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: produkcja
+      url: https://tools.kalame.pl
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Klucz SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          for v in DEPLOY_SSH_KEY DEPLOY_HOST DEPLOY_PORT; do
+            if [ -z "${!v}" ]; then echo "Brak sekretu $v w ustawieniach repozytorium." >&2; exit 1; fi
+          done
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$DEPLOY_PORT" "$DEPLOY_HOST" > ~/.ssh/known_hosts
+          fi
+
+      - name: Uruchom deploy.sh na serwerze
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          TRYB: ${{ github.event_name == 'push' && 'wdroz' || inputs.tryb }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          case "$TRYB" in wdroz|cofnij) ;; *) echo "Zły tryb"; exit 1;; esac
+          if [ -n "$COMMIT" ] && ! printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{7,40}$'; then
+            echo "Pole commit musi być skrótem commita (7-40 znaków 0-9a-f)." >&2; exit 1
+          fi
+          # Skrypt idzie przez standardowe wejście, więc działa wersja z tego commita.
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" -o BatchMode=yes \
+            "${DEPLOY_USER:-joniu}@$DEPLOY_HOST" \
+            "bash -s -- $TRYB $COMMIT" < deploy.sh
+
+      - name: Sprawdzenie strony
+        run: |
+          sleep 3
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 https://tools.kalame.pl/ || echo 000)
+          echo "tools.kalame.pl odpowiada kodem HTTP $code"
+          if [ "$code" -ge 500 ] || [ "$code" = "000" ]; then
+            echo "Strona nie działa po wdrożeniu! Cofnij: Actions -> Wdrożenie NELTOOLS -> Run workflow -> tryb cofnij" >&2
+            exit 1
+          fi
