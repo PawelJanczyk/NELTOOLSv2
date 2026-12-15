@@ -109,7 +109,7 @@ class MassImport extends Command
             $variants = $shopify->fetchAllVariants();
 
             $this->line('Porównywanie…');
-            $result = $matcher->match($parsed['products'], $variants, $settings->excludedVendorsNormalized());
+            $result = $matcher->match($parsed['products'], $variants, $settings->excludedVendorsNormalized(), \App\Services\SongmicsSyncService::SUPPLIER);
 
             // do kolejki trafiają tylko produkty NOWE (nie ma ich w sklepie)
             $queued = 0;

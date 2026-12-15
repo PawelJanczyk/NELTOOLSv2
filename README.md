@@ -25,6 +25,12 @@ Zweryfikowane na żywym sklepie NELHOME.pl (dry-run): 5430 w CSV, 2073 vidaXL po
 - Mapowanie kategorii Songmics → taksonomia Shopify (ID typu hg-...).
 - Ekran decyzji dla possible_match.
 
+## Oznaczenie dostawcy
+Każdy produkt ma ukryte metapole `nelhome.supplier` (np. `songmics`, w przyszłości `dropxl`).
+Klient go nie widzi. Produkty z pliku Songmics są oznaczane przy tworzeniu, a starsze
+dostają oznaczenie przy pierwszej synchronizacji, w której zostaną dopasowane po SKU.
+Zerowanie stanu i draft „zniknionych z pliku” dotyczą WYŁĄCZNIE produktów oznaczonych `songmics`.
+
 ## Zasady bezpieczeństwa (nie łamać!)
 - `SHOPIFY_ENABLE_WRITES=false` dopóki raporty dry-run nie zostaną zatwierdzone.
 - Żadnych duplikatów — porównanie po SKU/Origin SKU/EAN przed jakimkolwiek tworzeniem.

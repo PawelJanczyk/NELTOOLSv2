@@ -18,6 +18,11 @@ use Throwable;
  */
 class ShopifyClient
 {
+    /** Metapole z ukrytym oznaczeniem dostawcy produktu (np. "songmics", "dropxl"). */
+    public const SUPPLIER_NAMESPACE = 'nelhome';
+
+    public const SUPPLIER_KEY = 'supplier';
+
     public function __construct(private readonly ShopifyTokenManager $tokens)
     {
     }
@@ -59,7 +64,7 @@ class ShopifyClient
               inventoryQuantity
               title
               inventoryItem { id }
-              product { id title status handle vendor tags }
+              product { id title status handle vendor tags supplier: metafield(namespace: "nelhome", key: "supplier") { value } }
             }
           }
         }
@@ -93,6 +98,8 @@ class ShopifyClient
                     'handle' => $node['product']['handle'] ?? '',
                     'vendor' => $node['product']['vendor'] ?? '',
                     'tags' => $node['product']['tags'] ?? [],
+                    // Ukryte oznaczenie dostawcy (metapole nelhome.supplier), np. "songmics".
+                    'supplier' => self::normalizeSupplier($node['product']['supplier']['value'] ?? null),
                 ];
             }
 
@@ -398,6 +405,15 @@ class ShopifyClient
                 'title' => $data['seo_title'] ?? null,
                 'description' => $data['seo_description'] ?? null,
             ]);
+        }
+        if (($data['supplier'] ?? null)) {
+            // Ukryte oznaczenie dostawcy — klient go nie widzi (metapole bez dostępu ze sklepu).
+            $productInput['metafields'] = [[
+                'namespace' => self::SUPPLIER_NAMESPACE,
+                'key' => self::SUPPLIER_KEY,
+                'type' => 'single_line_text_field',
+                'value' => self::normalizeSupplier($data['supplier']),
+            ]];
         }
         if (($data['collection_ids'] ?? []) !== []) {
             $productInput['collections'] = array_values($data['collection_ids']);
@@ -759,6 +775,43 @@ class ShopifyClient
 
             return in_array($ext, $allowed, true);
         }));
+    }
+
+    /**
+     * Zapisuje ukryte oznaczenie dostawcy na produkcie (metapole nelhome.supplier).
+     * Klient sklepu go nie widzi; służy do rozróżniania produktów różnych dostawców.
+     */
+    public function setProductSupplier(string $productId, string $supplier): void
+    {
+        $this->guardWrites();
+
+        $mutation = <<<'GQL'
+        mutation($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) {
+            userErrors { field message }
+          }
+        }
+        GQL;
+
+        $data = $this->graphql($mutation, ['metafields' => [[
+            'ownerId' => $productId,
+            'namespace' => self::SUPPLIER_NAMESPACE,
+            'key' => self::SUPPLIER_KEY,
+            'type' => 'single_line_text_field',
+            'value' => self::normalizeSupplier($supplier),
+        ]]]);
+
+        $errors = $data['metafieldsSet']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors (dostawca): '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+    }
+
+    public static function normalizeSupplier(?string $value): ?string
+    {
+        $value = strtolower(trim((string) $value));
+
+        return $value === '' ? null : $value;
     }
 
     private function guardWrites(): void

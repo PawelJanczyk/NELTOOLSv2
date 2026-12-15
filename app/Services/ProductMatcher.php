@@ -22,9 +22,12 @@ class ProductMatcher
      * @param array<int, array<string, mixed>> $csvProducts  wynik SongmicsCsvParser
      * @param array<int, array<string, mixed>> $shopifyVariants  wynik ShopifyClient::fetchAllVariants
      * @param array<int, string> $excludedVendors  dostawcy do pominięcia (lowercase), np. ['vidaxl']
-     * @return array{matched: array<int, array<string, mixed>>, missing_from_csv: array<int, array<string, mixed>>, excluded_count: int}
+     * @param string|null $onlySupplier  gdy podany (np. "songmics"), jako zniknięte z pliku traktujemy
+     *   WYŁĄCZNIE produkty z takim ukrytym oznaczeniem dostawcy. Produkty innych dostawców
+     *   i produkty bez oznaczenia nigdy nie trafią do zerowania/draftu.
+     * @return array{matched: array<int, array<string, mixed>>, missing_from_csv: array<int, array<string, mixed>>, excluded_count: int, skipped_other_supplier: int}
      */
-    public function match(array $csvProducts, array $shopifyVariants, array $excludedVendors = []): array
+    public function match(array $csvProducts, array $shopifyVariants, array $excludedVendors = [], ?string $onlySupplier = null): array
     {
         // Produkty obcych dostawców (np. vidaXL) całkowicie odfiltrowujemy —
         // nie biorą udziału ani w dopasowaniu, ani w wykrywaniu "zniknionych".
@@ -121,6 +124,7 @@ class ProductMatcher
         }
 
         $missingFromCsv = [];
+        $skippedOtherSupplier = 0;
         foreach ($shopifyVariants as $variant) {
             $sku = $this->normalizeSku($variant['sku'] ?? null);
             if ($sku === null) {
@@ -129,11 +133,21 @@ class ProductMatcher
             $inCsv = isset($csvSkuSet[$sku])
                 || (($variant['barcode'] ?? null) !== null && isset($csvEanSet[$variant['barcode']]));
             if (! $inCsv) {
+                if ($onlySupplier !== null && ($variant['supplier'] ?? null) !== $onlySupplier) {
+                    // Inny dostawca albo brak oznaczenia — nie ruszamy (ochrona przed zerowaniem cudzych produktów).
+                    $skippedOtherSupplier++;
+                    continue;
+                }
                 $missingFromCsv[] = $variant;
             }
         }
 
-        return ['matched' => $matched, 'missing_from_csv' => $missingFromCsv, 'excluded_count' => $excludedCount];
+        return [
+            'matched' => $matched,
+            'missing_from_csv' => $missingFromCsv,
+            'excluded_count' => $excludedCount,
+            'skipped_other_supplier' => $skippedOtherSupplier,
+        ];
     }
 
     private function normalizeSku(?string $sku): ?string
