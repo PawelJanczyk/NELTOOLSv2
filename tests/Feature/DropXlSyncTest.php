@@ -1,0 +1,105 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\DropxlCatalogRun;
+use App\Models\DropxlSetting;
+use App\Services\DropXl\DropXlCatalogService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class DropXlSyncTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const URL = 'https://feed.vidaxl.io/api/v1/feeds/download/SECRET-KEY-123/PL/vidaXL_pl_dropshipping.csv.zip';
+
+    private function admin()
+    {
+        return $this->withSession(['admin_authenticated' => true]);
+    }
+
+    private function csvBody(): string
+    {
+        return "SKU,Title,Category,Image 1,Stock,B2B price,Webshop price,EAN\n"
+            ."A1,Szafka,Meble > Szafki RTV,https://vdxl.im/1.jpg,5,100.00,151.99,8718475000001\n";
+    }
+
+    public function test_sources_are_saved_encrypted_and_shown_masked(): void
+    {
+        config(['neltools.dropxl.feed_url' => null]);
+        $this->admin()->post('/dropxl/zrodlo', ['feed_url' => self::URL])->assertRedirect('/dropxl');
+
+        $this->assertSame(self::URL, DropxlSetting::current()->feedUrl());
+        $raw = DB::table('dropxl_settings')->value('feed_url');
+        $this->assertStringNotContainsString('SECRET-KEY-123', $raw);
+
+        $this->admin()->get('/dropxl')->assertOk()
+            ->assertDontSee('SECRET-KEY-123')
+            ->assertSee('/download/••••••/PL/vidaXL_pl_dropshipping.csv.zip', false);
+
+        // puste pole nie kasuje zapisanego linku
+        $this->admin()->post('/dropxl/zrodlo', ['feed_url' => ''])->assertRedirect('/dropxl');
+        $this->assertSame(self::URL, DropxlSetting::current()->feedUrl());
+    }
+
+    public function test_sync_button_requires_feed_url(): void
+    {
+        config(['neltools.dropxl.feed_url' => null]);
+        $this->admin()->post('/dropxl/synchronizuj')->assertSessionHasErrors('dropxl');
+        $this->assertSame(0, DropxlCatalogRun::count());
+    }
+
+    public function test_sync_button_queues_one_run_and_scheduler_executes_it(): void
+    {
+        DropxlSetting::current()->update(['feed_url' => self::URL]);
+        Http::fake(['feed.vidaxl.io/*' => Http::response($this->csvBody(), 200)]);
+
+        $this->admin()->post('/dropxl/synchronizuj')->assertRedirect('/dropxl');
+        $this->admin()->post('/dropxl/synchronizuj'); // drugi klik nie dubluje
+        $this->assertSame(1, DropxlCatalogRun::where('status', 'queued')->count());
+        $this->admin()->get('/dropxl')->assertSee('Zlecona');
+
+        $this->artisan('dropxl:catalog --queued')->assertSuccessful();
+
+        $run = DropxlCatalogRun::first();
+        $this->assertSame('completed', $run->status);
+        $this->assertSame(1, $run->rows_total);
+        $this->assertSame('vidaXL_pl_dropshipping.csv.zip', $run->source);
+        $this->assertNull($run->error_message);
+    }
+
+    public function test_queued_command_does_nothing_without_request(): void
+    {
+        Http::fake();
+        $this->artisan('dropxl:catalog --queued')->assertSuccessful();
+        Http::assertNothingSent();
+    }
+
+    public function test_failed_download_marks_queued_run_as_failed(): void
+    {
+        DropxlSetting::current()->update(['feed_url' => self::URL]);
+        Http::fake(['feed.vidaxl.io/*' => Http::response('nope', 500)]);
+        app(DropXlCatalogService::class)->requestSync();
+
+        $this->artisan('dropxl:catalog --queued')->assertFailed();
+
+        $run = DropxlCatalogRun::first();
+        $this->assertSame('failed', $run->status);
+        $this->assertStringContainsString('HTTP 500', $run->error_message);
+        $this->assertStringNotContainsString('SECRET-KEY-123', $run->error_message);
+    }
+
+    public function test_stale_running_run_is_marked_failed_and_new_sync_can_start(): void
+    {
+        DropxlSetting::current()->update(['feed_url' => self::URL]);
+        DropxlCatalogRun::create(['status' => 'running', 'started_at' => now()->subHours(5)]);
+
+        $run = app(DropXlCatalogService::class)->requestSync();
+
+        $this->assertSame('queued', $run->status);
+        $this->assertSame(1, DropxlCatalogRun::where('status', 'failed')->count());
+    }
+}

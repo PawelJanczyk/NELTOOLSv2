@@ -3,27 +3,42 @@
 @section('content')
 <h1>DropXL — wybór kategorii</h1>
 <p class="sub">Zaznacz kategorie, które chcesz sprzedawać. Ten ekran niczego nie zmienia w Shopify.
-    <a href="{{ route('dropxl.prices') }}">Ceny i filtry →</a></p>
+    <a href="{{ route('dropxl.products') }}">Pobrane produkty →</a> · <a href="{{ route('dropxl.prices') }}">Ceny i filtry →</a></p>
 
-@unless($configured)
-    <div class="banner-dry">Brak adresu pliku DropXL. Dodaj <code>DROPXL_FEED_URL</code> do pliku .env na serwerze.</div>
-@endunless
+@php($active = $lastRun && in_array($lastRun->status, ['queued', 'running'], true))
+@if($active)
+    <script>setTimeout(() => location.reload(), 15000);</script>
+@endif
 
 <div class="grid cols-2">
     <div class="panel">
-        <h2 style="margin-top:0">Ostatnie pobranie katalogu</h2>
-        @if($lastRun)
-            <table>
-                <tr><td class="muted">Status</td><td>{{ $lastRun->status === 'completed' ? 'zakończone' : ($lastRun->status === 'failed' ? 'błąd' : 'w toku') }}</td></tr>
-                <tr><td class="muted">Kiedy</td><td>{{ $lastRun->started_at?->format('d.m.Y H:i') }}</td></tr>
+        <h2 style="margin-top:0">Synchronizacja katalogu</h2>
+        @if($active)
+            @if($lastRun->status === 'queued')
+                <p><strong>Zlecona.</strong> Rusza w ciągu minuty…</p>
+            @else
+                @php($pct = min(100, (int) round(($lastRun->rows_total / max(1, $lastDone?->rows_total ?: 430000)) * 100)))
+                <p><strong>Trwa</strong> od {{ $lastRun->started_at?->format('H:i') }} — przeczytano {{ number_format($lastRun->rows_total, 0, ',', ' ') }} produktów.
+                    @if($lastRun->rows_total === 0 && $lastRun->error_message) ({{ $lastRun->error_message }}) @endif</p>
+                <div style="background:var(--panel2);border-radius:6px;height:10px;overflow:hidden"><div style="width:{{ $pct }}%;height:10px;background:var(--accent)"></div></div>
+            @endif
+            <p class="muted" style="margin-top:10px">Strona odświeża się sama co 15 sekund.</p>
+        @else
+            <form method="POST" action="{{ route('dropxl.sync') }}">
+                @csrf
+                <button type="submit" class="btn" @disabled(! $configured)>⟳ Synchronizuj DropXL teraz</button>
+            </form>
+            <p class="muted" style="margin-bottom:0">Pobiera aktualny plik z DropXL, odświeża kategorie i produkty z wybranych kategorii (kilka minut). Automatycznie także codziennie o {{ config('neltools.dropxl.catalog_time') }}. Nic nie zmienia w Shopify.</p>
+        @endif
+        @if($lastRun && ! $active)
+            <table style="margin-top:12px">
+                <tr><td class="muted">Ostatnia synchronizacja</td><td>{{ $lastRun->started_at?->format('d.m.Y H:i') }} — {{ $lastRun->status === 'completed' ? 'zakończona' : 'błąd' }}</td></tr>
                 <tr><td class="muted">Produktów w pliku</td><td class="num-mono">{{ number_format($lastRun->rows_total, 0, ',', ' ') }}</td></tr>
-                <tr><td class="muted">Pominięte (bez zdjęć/danych)</td><td class="num-mono">{{ number_format($lastRun->rows_skipped, 0, ',', ' ') }}</td></tr>
-                @if($lastRun->error_message)
+                <tr><td class="muted">Zapisano z wybranych kategorii</td><td class="num-mono">{{ number_format($lastRun->products_stored, 0, ',', ' ') }}</td></tr>
+                @if($lastRun->status === 'failed' && $lastRun->error_message)
                     <tr><td class="muted">Błąd</td><td>{{ $lastRun->error_message }}</td></tr>
                 @endif
             </table>
-        @else
-            <p class="muted">Katalog nie był jeszcze pobierany. Pobiera się automatycznie raz na dobę ({{ config('neltools.dropxl.catalog_time') }}) albo ręcznie na serwerze: <code>php artisan dropxl:catalog</code>.</p>
         @endif
     </div>
     <div class="panel">
@@ -31,10 +46,30 @@
         <table>
             <tr><td class="muted">Produktów w wybranych kategoriach</td><td class="num-mono">{{ number_format($selectedCount, 0, ',', ' ') }}</td></tr>
             <tr><td class="muted">w tym dostępnych</td><td class="num-mono">{{ number_format($selectedInStock, 0, ',', ' ') }}</td></tr>
-            <tr><td class="muted">Zapisanych w bazie (po ostatnim pobraniu)</td><td class="num-mono">{{ number_format($storedCount, 0, ',', ' ') }}</td></tr>
+            <tr><td class="muted">Zapisanych w bazie (po ostatniej synchronizacji)</td><td class="num-mono">{{ number_format($storedCount, 0, ',', ' ') }}</td></tr>
         </table>
+        <p class="muted">Po zmianie wyboru kategorii kliknij „Synchronizuj”, żeby pobrać ich produkty.</p>
     </div>
 </div>
+
+<details class="panel" @unless($configured) open @endunless>
+    <summary style="cursor:pointer"><strong>Źródło danych</strong> <span class="muted">— linki z panelu DropXL {{ $configured ? '(ustawione)' : '(brak — wpisz, aby zacząć)' }}</span></summary>
+    <form method="POST" action="{{ route('dropxl.sources') }}" style="margin-top:12px">
+        @csrf
+        <div class="field">
+            <label>Główny plik (vidaXL_pl_dropshipping.csv.zip)</label>
+            <input type="url" name="feed_url" placeholder="{{ $feedUrlMasked ?? 'https://feed.vidaxl.io/api/v1/feeds/download/…/PL/vidaXL_pl_dropshipping.csv.zip' }}">
+            @if($feedUrlMasked)<div class="muted" style="font-size:.85em">Obecnie: {{ $feedUrlMasked }} @if($feedFromEnv)(z pliku .env)@else <label><input type="checkbox" name="clear_feed_url" value="1"> usuń</label>@endif</div>@endif
+        </div>
+        <div class="field">
+            <label>Stany i ceny (vidaXL_pl_dropshipping_offer.csv)</label>
+            <input type="url" name="offer_url" placeholder="{{ $offerUrlMasked ?? 'https://feed.vidaxl.io/api/v1/feeds/download/…/PL/vidaXL_pl_dropshipping_offer.csv' }}">
+            @if($offerUrlMasked)<div class="muted" style="font-size:.85em">Obecnie: {{ $offerUrlMasked }} <label><input type="checkbox" name="clear_offer_url" value="1"> usuń</label></div>@endif
+        </div>
+        <p class="muted">Linki zawierają Twój prywatny klucz DropXL — są zapisywane w bazie w formie zaszyfrowanej i nie są nigdzie wyświetlane w całości. Puste pole = bez zmian.</p>
+        <button type="submit" class="btn secondary">Zapisz źródło</button>
+    </form>
+</details>
 
 @if($roots->isNotEmpty())
 <form method="POST" action="{{ route('dropxl.selection') }}">

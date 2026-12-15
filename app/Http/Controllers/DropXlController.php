@@ -6,6 +6,7 @@ use App\Models\DropxlCatalogRun;
 use App\Models\DropxlCategory;
 use App\Models\DropxlProduct;
 use App\Models\DropxlSetting;
+use App\Services\DropXl\DropXlCatalogService;
 use App\Services\DropXl\DropXlPricing;
 use App\Services\PriceCalculator;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -15,8 +16,10 @@ use Illuminate\View\View;
 
 class DropXlController extends Controller
 {
-    public function index(): View
+    public function index(DropXlCatalogService $catalog): View
     {
+        $catalog->failStaleRuns();
+        $settings = DropxlSetting::current();
         $categories = DropxlCategory::orderByDesc('product_count')->orderBy('path')->get();
         $children = $categories->groupBy(fn ($c) => $c->parent_path ?? '');
         $selectedPaths = $categories->where('selected', true)->pluck('path')->all();
@@ -43,7 +46,11 @@ class DropXlController extends Controller
             'roots' => $children[''] ?? collect(),
             'children' => $children,
             'lastRun' => DropxlCatalogRun::latest('id')->first(),
-            'configured' => (bool) config('neltools.dropxl.feed_url'),
+            'lastDone' => DropxlCatalogRun::where('status', 'completed')->latest('id')->first(),
+            'configured' => (bool) $settings->feedUrl(),
+            'feedUrlMasked' => DropxlSetting::mask($settings->feedUrl()),
+            'offerUrlMasked' => DropxlSetting::mask($settings->offerUrl()),
+            'feedFromEnv' => ! $settings->feed_url && config('neltools.dropxl.feed_url'),
             'selectedCount' => $selectedCount,
             'selectedInStock' => $selectedInStock,
             'storedCount' => DropxlProduct::count(),
@@ -138,5 +145,58 @@ class DropXlController extends Controller
         }
 
         return redirect()->route('dropxl.prices')->with('status', 'Zapisano zasady cen i filtry.');
+    }
+
+    /** Przycisk „Synchronizuj DropXL teraz” — zlecenie wykona harmonogram w tle. */
+    public function sync(DropXlCatalogService $catalog): RedirectResponse
+    {
+        if (! $catalog->isConfigured()) {
+            return redirect()->route('dropxl.index')->withErrors(['dropxl' => 'Najpierw wpisz link do pliku DropXL w sekcji „Źródło danych”.']);
+        }
+        $catalog->requestSync();
+
+        return redirect()->route('dropxl.index')->with('status', 'Synchronizacja zlecona. Ruszy w ciągu minuty i potrwa kilka minut — ta strona odświeża się sama.');
+    }
+
+    public function saveSources(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'feed_url' => ['nullable', 'url', 'starts_with:https://', 'max:1000'],
+            'offer_url' => ['nullable', 'url', 'starts_with:https://', 'max:1000'],
+            'clear_feed_url' => ['nullable', 'boolean'],
+            'clear_offer_url' => ['nullable', 'boolean'],
+        ]);
+        $settings = DropxlSetting::current();
+        $update = [];
+        foreach (['feed_url', 'offer_url'] as $f) {
+            if ($request->boolean('clear_'.$f)) {
+                $update[$f] = null;
+            } elseif (! empty($data[$f])) {
+                $update[$f] = trim($data[$f]);  // puste pole = bez zmian
+            }
+        }
+        if ($update !== []) {
+            $settings->update($update);
+        }
+
+        return redirect()->route('dropxl.index')->with('status', 'Zapisano źródło danych DropXL.');
+    }
+
+    /** Podgląd pobranych produktów — pełne dane (zdjęcia, opis, parametry), po 10 na stronę. */
+    public function products(Request $request): View
+    {
+        $category = (string) $request->query('kategoria', '');
+        $query = DropxlProduct::query()->orderByDesc('stock')->orderBy('sku');
+        if ($category !== '') {
+            $query->where(fn ($q) => $q->where('category_path', $category)->orWhere('category_path', 'like', $category.' > %'));
+        }
+
+        return view('dropxl.products', [
+            'products' => $query->paginate(10)->withQueryString(),
+            'categories' => DropxlCategory::where('selected', true)->orderBy('path')->pluck('path'),
+            'category' => $category,
+            'settings' => DropxlSetting::current(),
+            'overrides' => app(DropXlPricing::class)->categoryOverrides(),
+        ]);
     }
 }

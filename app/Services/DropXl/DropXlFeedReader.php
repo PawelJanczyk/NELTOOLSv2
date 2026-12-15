@@ -112,7 +112,8 @@ class DropXlFeedReader
             throw new RuntimeException("Nie można odczytać pliku: {$path}");
         }
 
-        $isZip = str_ends_with(strtolower($path), '.zip') || file_get_contents($path, false, null, 0, 2) === 'PK';
+        // Rozpoznajemy po zawartości (nagłówek ZIP "PK"), nie po rozszerzeniu.
+        $isZip = file_get_contents($path, false, null, 0, 2) === 'PK';
         if (! $isZip) {
             $handle = fopen($path, 'rb');
             if ($handle === false) {

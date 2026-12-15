@@ -5,6 +5,7 @@ namespace App\Services\DropXl;
 use App\Models\DropxlCatalogRun;
 use App\Models\DropxlCategory;
 use App\Models\DropxlProduct;
+use App\Models\DropxlSetting;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -28,24 +29,62 @@ class DropXlCatalogService
     {
     }
 
+    /** Przebieg „w toku” dłużej niż tyle minut uznajemy za przerwany (np. restart serwera). */
+    public const STALE_MINUTES = 180;
+
     public function isConfigured(): bool
     {
-        return (bool) config('neltools.dropxl.feed_url');
+        return (bool) DropxlSetting::current()->feedUrl();
     }
 
-    /** Pobiera plik z adresu w .env do pliku tymczasowego i przetwarza go. */
-    public function refreshFromFeed(?callable $log = null): DropxlCatalogRun
+    /** Zlecenie synchronizacji z panelu — wykona ją harmonogram w ciągu ok. minuty. */
+    public function requestSync(): DropxlCatalogRun
     {
-        $url = (string) config('neltools.dropxl.feed_url');
-        if ($url === '') {
-            throw new RuntimeException('Brak DROPXL_FEED_URL w pliku .env.');
+        $this->failStaleRuns();
+        $active = DropxlCatalogRun::whereIn('status', ['queued', 'running'])->latest('id')->first();
+
+        return $active ?? DropxlCatalogRun::create(['status' => 'queued', 'source' => 'panel']);
+    }
+
+    /** Wykonuje zlecenie z panelu, jeśli czeka. Zwraca null, gdy nie ma nic do zrobienia. */
+    public function runQueued(?callable $log = null): ?DropxlCatalogRun
+    {
+        $this->failStaleRuns();
+        $run = DropxlCatalogRun::where('status', 'queued')->oldest('id')->first();
+        if ($run === null || $this->isRunning()) {
+            return null; // nic nie czeka albo inna synchronizacja właśnie trwa (zlecenie poczeka)
         }
+
+        return $this->refreshFromFeed($log, $run);
+    }
+
+    public function isRunning(): bool
+    {
+        return DropxlCatalogRun::where('status', 'running')->exists();
+    }
+
+    public function failStaleRuns(): void
+    {
+        DropxlCatalogRun::where('status', 'running')
+            ->where('started_at', '<', now()->subMinutes(self::STALE_MINUTES))
+            ->update(['status' => 'failed', 'error_message' => 'Przerwane (brak postępu przez ponad '.self::STALE_MINUTES.' min).', 'finished_at' => now()]);
+    }
+
+    /** Pobiera plik z adresu z panelu/.env do pliku tymczasowego i przetwarza go. */
+    public function refreshFromFeed(?callable $log = null, ?DropxlCatalogRun $run = null): DropxlCatalogRun
+    {
+        $url = (string) DropxlSetting::current()->feedUrl();
+        if ($url === '') {
+            $run?->update(['status' => 'failed', 'error_message' => 'Brak linku do pliku DropXL (Ustawienia źródła w zakładce DropXL).', 'finished_at' => now()]);
+            throw new RuntimeException('Brak linku do pliku DropXL — wpisz go w zakładce DropXL albo w .env (DROPXL_FEED_URL).');
+        }
+        $run?->update(['status' => 'running', 'started_at' => now(), 'error_message' => 'Pobieranie pliku…']);
 
         $path = tempnam(sys_get_temp_dir(), 'dropxl_').'.zip';
         $log && $log('Pobieranie katalogu DropXL…');
         try {
             $response = Http::timeout((int) config('neltools.dropxl.download_timeout', 900))
-                ->retry(2, 5000)
+                ->retry(2, 5000, throw: false)
                 ->sink($path)
                 ->get($url);
             if ($response->failed()) {
@@ -54,19 +93,25 @@ class DropXlCatalogService
             $log && $log('Pobrano '.number_format(filesize($path) / 1024 / 1024, 1).' MB.');
 
             // Do historii zapisujemy samą nazwę pliku — pełny link zawiera prywatny klucz.
-            return $this->processFile($path, basename((string) parse_url($url, PHP_URL_PATH)), $log);
+            return $this->processFile($path, basename((string) parse_url($url, PHP_URL_PATH)), $log, $run);
+        } catch (Throwable $e) {
+            if ($run !== null && $run->fresh()?->status === 'running') {
+                $run->update(['status' => 'failed', 'error_message' => mb_substr($e->getMessage(), 0, 2000), 'finished_at' => now()]);
+            }
+            throw $e;
         } finally {
             @unlink($path);
         }
     }
 
-    public function processFile(string $path, ?string $sourceLabel = null, ?callable $log = null): DropxlCatalogRun
+    public function processFile(string $path, ?string $sourceLabel = null, ?callable $log = null, ?DropxlCatalogRun $run = null): DropxlCatalogRun
     {
-        $run = DropxlCatalogRun::create([
-            'status' => 'running',
-            'source' => $sourceLabel ?? basename($path),
-            'started_at' => now(),
-        ]);
+        $attrs = ['status' => 'running', 'source' => $sourceLabel ?? basename($path), 'error_message' => null];
+        if ($run !== null) {
+            $run->update($attrs + ['started_at' => $run->started_at ?? now()]);
+        } else {
+            $run = DropxlCatalogRun::create($attrs + ['started_at' => now()]);
+        }
 
         try {
             $selected = DropxlCategory::where('selected', true)->pluck('path')->flip()->all();
@@ -107,8 +152,9 @@ class DropXlCatalogService
                     }
                 }
 
-                if ($log && $rows % 50000 === 0) {
-                    $log("  przeczytano {$rows} wierszy…");
+                if ($rows % 25000 === 0) {
+                    $run->update(['rows_total' => $rows]); // postęp widoczny w panelu
+                    $log && $log("  przeczytano {$rows} wierszy…");
                 }
             }
             $stored += $this->flush($batch);
