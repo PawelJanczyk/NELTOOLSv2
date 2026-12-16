@@ -129,5 +129,45 @@
         @yield('content')
     </div>
 </main>
+<div id="busy-bar" hidden><span class="spin"></span><span id="busy-text">Pracuję… proszę czekać</span></div>
+<style>
+    #busy-bar { position:fixed; top:0; left:0; right:0; z-index:9999; display:flex; align-items:center; justify-content:center; gap:10px;
+        padding:12px 16px; background:var(--accent, #3b82f6); color:#fff; font-weight:600; box-shadow:0 2px 12px rgba(0,0,0,.3); }
+    #busy-bar[hidden] { display:none; }
+    #busy-bar .spin, button .spin { width:16px; height:16px; border:2px solid rgba(255,255,255,.4); border-top-color:#fff; border-radius:50%;
+        display:inline-block; animation:busy-spin .8s linear infinite; vertical-align:-3px; }
+    @keyframes busy-spin { to { transform:rotate(360deg); } }
+    button.is-busy { opacity:.75; cursor:progress; }
+</style>
+<script>
+(function () {
+    // Każde kliknięcie, które wysyła formularz: od razu widoczny pasek u góry + przycisk zablokowany z kręciołkiem.
+    function busy(form, submitter) {
+        const btn = submitter || form.querySelector('button[type=submit], button:not([type])');
+        const bar = document.getElementById('busy-bar');
+        const label = (btn && btn.textContent.trim()) || '';
+        document.getElementById('busy-text').textContent = label ? '„' + label + '” — pracuję, proszę czekać…' : 'Pracuję… proszę czekać';
+        bar.hidden = false;
+        if (btn) {
+            btn.classList.add('is-busy');
+            btn.dataset.label = btn.innerHTML;
+            btn.innerHTML = '<span class="spin"></span> ' + btn.innerHTML;
+            setTimeout(() => { btn.disabled = true; }, 0); // po wysłaniu, żeby wartość przycisku poszła z formularzem
+        }
+    }
+    document.addEventListener('submit', function (e) {
+        if (e.defaultPrevented) return;
+        busy(e.target, e.submitter);
+    });
+    // Formularze wysyłane z JS (np. onchange="this.form.submit()") nie wywołują zdarzenia submit.
+    const orig = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function () { busy(this, null); return orig.call(this); };
+    // Powrót przyciskiem „wstecz” — zdejmij pasek.
+    window.addEventListener('pageshow', function () {
+        document.getElementById('busy-bar').hidden = true;
+        document.querySelectorAll('button.is-busy').forEach((b) => { b.disabled = false; b.classList.remove('is-busy'); if (b.dataset.label) b.innerHTML = b.dataset.label; });
+    });
+})();
+</script>
 </body>
 </html>

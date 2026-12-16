@@ -74,7 +74,7 @@
         <label class="dxl-card {{ isset($pickedOnPage[$p->sku]) ? 'on' : '' }}">
             <input type="hidden" name="visible[]" value="{{ $p->sku }}">
             <div class="pick"><input type="checkbox" name="picked[]" value="{{ $p->sku }}" @checked(isset($pickedOnPage[$p->sku])) onchange="this.closest('.dxl-card').classList.toggle('on', this.checked)">
-                @if($imp === 'created')<span class="badge">w Shopify</span>@endif</div>
+                @if($imp === 'created')<span class="badge">w sklepie</span>@elseif($imp === 'skipped')<span class="badge" title="pominięty — powód w zakładce Import">pominięty</span>@elseif($imp === 'failed')<span class="badge">błąd</span>@endif</div>
             @if($p->images)<img src="{{ $p->images[0] }}" alt="" loading="lazy">@endif
             <div class="t">{{ $p->title }}</div>
             <div class="m">

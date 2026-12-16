@@ -228,12 +228,14 @@ class DropXlImportService
      */
     public function nextCandidates(int $limit): array
     {
-        $done = DropxlImport::pluck('sku')->flip();
-        $onlyPicked = DropxlSetting::current()->import_mode !== 'all';
-        $picked = $onlyPicked ? \App\Models\DropxlPick::pluck('sku')->flip() : null;
+        // Gotowe = utworzone albo trwale pominięte; produkty z błędem próbujemy ponownie.
+        $done = DropxlImport::whereIn('status', ['created', 'skipped'])->pluck('sku')->flip();
+        if (DropxlSetting::current()->import_mode !== 'all') {
+            return $this->pickedCandidates($limit, $done);
+        }
         $byCategory = [];
         foreach ($this->pricing->candidates()['items'] as $it) {
-            if (isset($done[$it['sku']]) || ($picked !== null && ! isset($picked[$it['sku']]))) {
+            if (isset($done[$it['sku']])) {
                 continue;
             }
             $byCategory[$it['category_path']][] = $it;
@@ -257,6 +259,43 @@ class DropXlImportService
         }
 
         return $out;
+    }
+
+    /**
+     * Ręcznie zaznaczone produkty: bez filtrów z „Ceny i filtry” (sam je wybrałeś) — tylko twarde wymagania
+     * sprawdza validate(). Szybkie: czyta tylko zaznaczone wiersze, nie cały katalog.
+     */
+    private function pickedCandidates(int $limit, $done): array
+    {
+        $settings = DropxlSetting::current();
+        $overrides = $this->pricing->categoryOverrides();
+        $failed = DropxlImport::where('status', 'failed')->pluck('sku')->flip();
+        $rows = DropxlProduct::query()
+            ->join('dropxl_picks', 'dropxl_picks.sku', '=', 'dropxl_products.sku')
+            ->select(['dropxl_products.id', 'dropxl_products.sku', 'title', 'category_path', 'stock', 'b2b_price', 'webshop_price', 'images'])
+            ->orderBy('dropxl_picks.id')
+            ->get()
+            ->reject(fn ($p) => isset($done[$p->sku]))
+            ->sortBy(fn ($p) => isset($failed[$p->sku]) ? 1 : 0) // ponowne próby na końcu
+            ->take($limit);
+        $out = [];
+        foreach ($rows as $p) {
+            $q = $p->b2b_price > 0
+                ? $this->pricing->quote($p->b2b_price, $p->webshop_price, $settings, $this->pricing->markupForPath($p->category_path, $overrides))
+                : ['price' => 0.0, 'profit_net' => 0.0];
+            $out[] = ['id' => $p->id, 'sku' => $p->sku, 'title' => $p->title, 'category_path' => $p->category_path, 'stock' => $p->stock,
+                'b2b_price' => $p->b2b_price, 'webshop_price' => $p->webshop_price, 'image' => $p->images[0] ?? null] + $q;
+        }
+
+        return $out;
+    }
+
+    /** Ile zaznaczonych produktów jeszcze czeka na import. */
+    public function pickedWaiting(): int
+    {
+        return \App\Models\DropxlPick::query()
+            ->whereNotIn('sku', DropxlImport::whereIn('status', ['created', 'skipped'])->select('sku'))
+            ->count();
     }
 
     public function status(): array
@@ -389,6 +428,10 @@ class DropXlImportService
                 DropxlImport::updateOrCreate(['sku' => $p->sku], $record + ['status' => 'failed', 'message' => mb_substr($e->getMessage(), 0, 2000)]);
                 $st['failed']++;
                 $this->pushRecent($st, $p->sku, $p->title, 'failed', $e->getMessage());
+            }
+            // zaimportowany albo trwale pominięty → znika z „zaznaczonych do importu”
+            if (DropxlImport::where('sku', $p->sku)->whereIn('status', ['created', 'skipped'])->exists()) {
+                \App\Models\DropxlPick::where('sku', $p->sku)->delete();
             }
             $st['done']++;
             $this->saveStatus($st);
