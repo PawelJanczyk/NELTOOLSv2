@@ -15,7 +15,7 @@ class DropXlImport extends Command
     public function handle(DropXlImportService $import): int
     {
         @set_time_limit(0);
-        $limit = max(1, min(200, (int) $this->option('limit')));
+        $limit = max(1, min(500, (int) $this->option('limit')));
         try {
             $st = $import->importBatch($limit, fn (string $m) => $this->line($m));
             $this->info("Gotowe: utworzono {$st['created']}, pominięto {$st['skipped']}, błędy {$st['failed']}.");

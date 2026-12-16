@@ -20,8 +20,8 @@ use Throwable;
  */
 class DropXlCatalogService
 {
-    /** Kategorie trzymamy do 3. poziomu — tyle wystarcza do wyboru asortymentu. */
-    public const MAX_LEVEL = 3;
+    /** Kategorie trzymamy do 4. poziomu (np. Meble > Łóżka i akcesoria > Łóżka i ramy łóżek > …). */
+    public const MAX_LEVEL = 4;
 
     private const UPSERT_BATCH = 300;
 

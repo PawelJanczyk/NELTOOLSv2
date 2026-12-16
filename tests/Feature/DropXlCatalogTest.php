@@ -123,9 +123,9 @@ class DropXlCatalogTest extends TestCase
         $this->assertSame(150.0, $rtv->min_b2b_price);
         $this->assertSame(200.0, $rtv->max_b2b_price);
 
-        // Tylko do 3. poziomu
+        // Tylko do 4. poziomu
         $this->assertTrue(DropxlCategory::where('path', 'Meble > Stoły > Stoliki')->exists());
-        $this->assertFalse(DropxlCategory::where('level', '>', 3)->exists());
+        $this->assertFalse(DropxlCategory::where('level', '>', 4)->exists());
 
         // Bez wybranych kategorii nie zapisujemy produktów
         $this->assertSame(0, DropxlProduct::count());

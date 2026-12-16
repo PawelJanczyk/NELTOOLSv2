@@ -19,6 +19,7 @@ class DropxlSetting extends Model
         'min_price' => 'float',
         'max_price' => 'float',
         'max_per_category' => 'integer',
+        'offer_every_hours' => 'integer',
         'feed_url' => 'encrypted',
         'offer_url' => 'encrypted',
     ];

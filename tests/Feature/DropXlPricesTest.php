@@ -87,7 +87,7 @@ class DropXlPricesTest extends TestCase
         $this->get('/dropxl/ceny')->assertRedirect('/login');
     }
 
-    public function test_products_page_shows_10_per_page_with_full_data_and_safe_html(): void
+    public function test_products_page_shows_grid_with_full_data_and_safe_html(): void
     {
         for ($i = 1; $i <= 12; $i++) {
             $this->product(sprintf('P%02d', $i), ['stock' => 100 - $i]);
@@ -95,8 +95,8 @@ class DropXlPricesTest extends TestCase
         DropxlProduct::where('sku', 'P01')->update(['description_html' => '<p>Dobry opis</p><script>alert(1)</script>']);
 
         $res = $this->withSession(['admin_authenticated' => true])->get('/dropxl/produkty')->assertOk();
-        $res->assertSee('Produkt P01')->assertSee('Produkt P10')->assertDontSee('Produkt P11');
+        $res->assertSee('Produkt P01')->assertSee('Produkt P10');
         $res->assertSee('Dobry opis', false)->assertDontSee('<script>alert(1)</script>', false);
-        $this->assertSame(10, $res->viewData('products')->count());
+        $this->assertSame(min(48, DropxlProduct::count()), $res->viewData('products')->count());
     }
 }

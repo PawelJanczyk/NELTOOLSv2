@@ -3,7 +3,7 @@
 @section('content')
 <h1>DropXL — wybór kategorii</h1>
 @include('dropxl._tabs')
-<p class="sub">Zaznacz kategorie, które chcesz sprzedawać, i kliknij „Synchronizuj”. Ten ekran niczego nie zmienia w Shopify.</p>
+<p class="sub">Zaznacz kategorie, które chcesz <strong>przeglądać</strong>, i kliknij „Synchronizuj”. Konkretne produkty do importu wybierasz potem w zakładce „Pobrane produkty” (miniatury, filtry, checkboxy). Ten ekran niczego nie zmienia w Shopify.</p>
 
 @php($active = $lastRun && in_array($lastRun->status, ['queued', 'running'], true))
 
@@ -101,7 +101,16 @@
                     <details class="dxl l2" {{ $l2->selected || ($children[$l2->path] ?? collect())->contains('selected', true) ? 'open' : '' }}>
                         <summary>@include('dropxl._row', ['c' => $l2])</summary>
                         @foreach($children[$l2->path] ?? [] as $l3)
-                            <div class="dxl l3">@include('dropxl._row', ['c' => $l3])</div>
+                            @if(($children[$l3->path] ?? collect())->isNotEmpty())
+                                <details class="dxl l3d" {{ ($children[$l3->path] ?? collect())->contains('selected', true) ? 'open' : '' }}>
+                                    <summary>@include('dropxl._row', ['c' => $l3])</summary>
+                                    @foreach($children[$l3->path] as $l4)
+                                        <div class="dxl l4">@include('dropxl._row', ['c' => $l4])</div>
+                                    @endforeach
+                                </details>
+                            @else
+                                <div class="dxl l3">@include('dropxl._row', ['c' => $l3])</div>
+                            @endif
                         @endforeach
                     </details>
                 @endforeach
@@ -155,6 +164,8 @@
     details.dxl { border-bottom: 1px solid var(--border); padding: 4px 0; }
     details.dxl.l2 { margin-left: 22px; border-bottom: none; }
     div.dxl.l3 { margin-left: 52px; padding: 3px 0; }
+    details.dxl.l3d { margin-left: 44px; border-bottom: none; }
+    div.dxl.l4 { margin-left: 74px; padding: 3px 0; }
     details.dxl summary { cursor: pointer; padding: 3px 0; }
     .dxl-row { display: inline-flex; gap: 10px; align-items: center; }
     .dxl-row .cnt { color: var(--muted); font-size: .9em; }
