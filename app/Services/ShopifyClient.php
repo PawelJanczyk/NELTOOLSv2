@@ -363,7 +363,12 @@ class ShopifyClient
                 'sku' => $data['sku'],
                 'price' => number_format($data['price'], 2, '.', ''),
                 'barcode' => $data['barcode'] ?: null,
-                'inventoryItem' => ['tracked' => true],
+                'inventoryItem' => array_filter([
+                    'tracked' => true,
+                    'measurement' => ($data['weight_kg'] ?? 0) > 0
+                        ? ['weight' => ['value' => round((float) $data['weight_kg'], 3), 'unit' => 'KILOGRAMS']]
+                        : null,
+                ], fn ($v) => $v !== null),
                 'inventoryQuantities' => [[
                     'locationId' => $locationId,
                     'name' => 'available',
@@ -638,6 +643,87 @@ class ShopifyClient
         }
 
         return null;
+    }
+
+    /**
+     * Kolekcje RĘCZNE (bez reguł) — tylko do nich można dodawać produkty.
+     * Kolekcje automatyczne dobierają produkty same (np. po kategorii lub tagu).
+     *
+     * @return array<string, string>  tytuł (małe litery) => gid
+     */
+    public function fetchManualCollections(): array
+    {
+        $query = <<<'GQL'
+        query($cursor: String) {
+          collections(first: 250, after: $cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id title ruleSet { appliedDisjunctively } }
+          }
+        }
+        GQL;
+        $map = [];
+        $cursor = null;
+        do {
+            $data = $this->graphql($query, ['cursor' => $cursor]);
+            $conn = $data['collections'] ?? ['nodes' => [], 'pageInfo' => ['hasNextPage' => false]];
+            foreach ($conn['nodes'] as $node) {
+                if (($node['ruleSet'] ?? null) === null) {
+                    $map[mb_strtolower(trim($node['title']))] = $node['id'];
+                }
+            }
+            $cursor = $conn['pageInfo']['endCursor'] ?? null;
+        } while ((bool) ($conn['pageInfo']['hasNextPage'] ?? false));
+
+        return $map;
+    }
+
+    /**
+     * Uzupełnia istniejący produkt: kategoria Shopify, typ, tagi do dodania, kolekcje ręczne.
+     */
+    public function updateProductDetails(string $productId, ?string $categoryId, ?string $productType, array $collectionIds = []): void
+    {
+        $this->guardWrites();
+        $input = array_filter([
+            'id' => $productId,
+            'category' => $categoryId,
+            'productType' => $productType,
+            'collectionsToJoin' => $collectionIds ?: null,
+        ], fn ($v) => $v !== null);
+
+        $mutation = <<<'GQL'
+        mutation($input: ProductInput!) {
+          productUpdate(input: $input) {
+            product { id }
+            userErrors { field message }
+          }
+        }
+        GQL;
+        $data = $this->graphql($mutation, ['input' => $input]);
+        $errors = $data['productUpdate']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors: '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+    }
+
+    /** Ustawia wagę wariantu (kg). */
+    public function updateVariantWeight(string $productId, string $variantId, float $weightKg): void
+    {
+        $this->guardWrites();
+        $mutation = <<<'GQL'
+        mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+          productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+            userErrors { field message }
+          }
+        }
+        GQL;
+        $data = $this->graphql($mutation, ['productId' => $productId, 'variants' => [[
+            'id' => $variantId,
+            'inventoryItem' => ['measurement' => ['weight' => ['value' => round($weightKg, 3), 'unit' => 'KILOGRAMS']]],
+        ]]]);
+        $errors = $data['productVariantsBulkUpdate']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new RuntimeException('Shopify userErrors (waga): '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
     }
 
     /** Zmienia status produktu (ACTIVE / DRAFT / ARCHIVED). */

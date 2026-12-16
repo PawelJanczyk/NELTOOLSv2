@@ -29,7 +29,7 @@ class DropXlImportTest extends TestCase
             'category_path' => 'Meble > Szafki RTV', 'stock' => 20, 'b2b_price' => 100.0, 'webshop_price' => 151.99,
             'parcel_or_pallet' => 'parcel', 'packages' => 1, 'images' => ['https://vdxl.im/'.$sku.'.jpg'],
             'description_html' => '<p>Ładna szafka.</p>', 'properties_html' => '<ul><li>Kolor: biały</li></ul>',
-            'gpsr_url' => 'https://vdxl.im/gpsr.pdf',
+            'gpsr_url' => 'https://vdxl.im/gpsr.pdf', 'google_category_id' => '457', 'weight' => 31.5,
         ], $over));
     }
 
@@ -60,6 +60,24 @@ class DropXlImportTest extends TestCase
                     'id' => 'gid://shopify/Product/'.(100 + count($this->sent)), 'handle' => 'x',
                     'variants' => ['nodes' => [['id' => 'gid://shopify/ProductVariant/1']]],
                 ], 'userErrors' => []]]]);
+            }
+            if (str_contains($q, 'collections(')) {
+                return Http::response(['data' => ['collections' => ['pageInfo' => ['hasNextPage' => false, 'endCursor' => null], 'nodes' => [
+                    ['id' => 'gid://shopify/Collection/77', 'title' => 'Szafki RTV', 'ruleSet' => null],
+                    ['id' => 'gid://shopify/Collection/88', 'title' => 'Stoliki kawowe', 'ruleSet' => ['appliedDisjunctively' => true]],
+                ]]]]);
+            }
+            if (str_contains($q, 'collectionCreate')) {
+                return Http::response(['data' => ['collectionCreate' => ['collection' => ['id' => 'gid://shopify/Collection/99', 'title' => 'Nowa'], 'userErrors' => []]]]);
+            }
+            if (str_contains($q, 'productUpdate')) {
+                return Http::response(['data' => ['productUpdate' => ['product' => ['id' => 'x'], 'userErrors' => []]]]);
+            }
+            if (str_contains($q, 'productVariantsBulkUpdate')) {
+                return Http::response(['data' => ['productVariantsBulkUpdate' => ['userErrors' => []]]]);
+            }
+            if (str_contains($q, 'tagsAdd')) {
+                return Http::response(['data' => ['tagsAdd' => ['userErrors' => []]]]);
             }
             if (str_contains($q, 'taxonomy')) {
                 return Http::response(['data' => ['taxonomy' => ['categories' => ['nodes' => []]]]]);
@@ -130,5 +148,45 @@ class DropXlImportTest extends TestCase
     {
         config(['neltools.shopify.enable_writes' => false]);
         $this->admin()->post('/dropxl/import')->assertSessionHasErrors('import');
+    }
+
+    public function test_category_weight_collection_and_tags_are_set_and_drafts_can_be_repaired(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        DropxlCategory::create(['path' => 'Meble > Szafki RTV', 'name' => 'Szafki RTV', 'level' => 2,
+            'collection_title' => 'Szafki RTV', 'extra_tags' => 'Salon, RTV']);
+        $this->product('1');
+        $this->fakeShopify();
+
+        app(DropXlImportService::class)->importBatch(10);
+
+        $input = collect($this->sent)->first(fn ($b) => str_contains($b['query'] ?? '', 'productSet'))['variables']['input'];
+        $this->assertSame('gid://shopify/TaxonomyCategory/fr-9', $input['category']);   // Google 457 = szafki RTV
+        $this->assertSame(31.5, $input['variants'][0]['inventoryItem']['measurement']['weight']['value']);
+        $this->assertSame(['gid://shopify/Collection/77'], $input['collections']);
+        $this->assertSame(['nel-import-test', 'Salon', 'RTV'], $input['tags']);
+        $this->assertSame('Szafki RTV', $input['productType']);
+
+        // uzupełnianie istniejących szkiców
+        $this->sent = [];
+        $this->admin()->post('/dropxl/import/uzupelnij')->assertRedirect('/dropxl/import');
+        $upd = collect($this->sent)->first(fn ($b) => str_contains($b['query'] ?? '', 'productUpdate'))['variables']['input'];
+        $this->assertSame('gid://shopify/TaxonomyCategory/fr-9', $upd['category']);
+        $this->assertSame(['gid://shopify/Collection/77'], $upd['collectionsToJoin']);
+        $this->assertTrue(collect($this->sent)->contains(fn ($b) => str_contains($b['query'] ?? '', 'productVariantsBulkUpdate')));
+    }
+
+    public function test_collections_panel_saves_and_shows_shopify_category(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        $c = DropxlCategory::create(['path' => 'Meble > Szafki RTV', 'name' => 'Szafki RTV', 'level' => 2]);
+        $this->product('1');
+        $this->fakeShopify();
+
+        $this->admin()->get('/dropxl/import')->assertOk()->assertSee('Meble RTV');
+        $this->admin()->post('/dropxl/import/kolekcje', ['collection' => [$c->id => 'Szafki RTV'], 'tags' => [$c->id => 'RTV']])
+            ->assertRedirect('/dropxl/import');
+        $this->assertSame('Szafki RTV', $c->fresh()->collection_title);
+        $this->assertSame('RTV', $c->fresh()->extra_tags);
     }
 }
