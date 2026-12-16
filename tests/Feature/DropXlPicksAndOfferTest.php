@@ -75,7 +75,7 @@ class DropXlPicksAndOfferTest extends TestCase
         }
         $this->product('9', 'Meble > Sofy', ['title' => 'Sofa 9']);
 
-        $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('Łóżko 1')->assertSee('Zapisz zaznaczenie');
+        $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('Łóżko 1')->assertSee('zapisują się od razu');
         $this->admin()->from('/dropxl/produkty')->post('/dropxl/produkty/wybor', ['visible' => ['1', '2', '3', '9'], 'picked' => ['2']]);
         $this->assertSame(['2'], DropxlPick::pluck('sku')->all());
 
@@ -246,5 +246,60 @@ class DropXlPicksAndOfferTest extends TestCase
 
         $this->admin()->get('/dropxl/import')->assertOk()->assertSee('Dlaczego nie wszystkie weszły')->assertSee('Brak poprawnego kodu EAN');
         $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('w sklepie')->assertSee('pominięty');
+    }
+
+    public function test_job_imports_all_picked_in_chunks_resumes_and_toggle_saves_instantly(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        for ($i = 1; $i <= 7; $i++) {
+            $this->product((string) $i);
+        }
+        $this->admin()->postJson('/dropxl/produkty/wybor-jeden', ['sku' => '1', 'on' => true])->assertJson(['total' => 1]);
+        foreach (['2', '3', '4', '5', '6', '7'] as $sku) {
+            $this->admin()->postJson('/dropxl/produkty/wybor-jeden', ['sku' => $sku, 'on' => true]);
+        }
+        $this->admin()->postJson('/dropxl/produkty/wybor-jeden', ['sku' => '7', 'on' => false])->assertJson(['total' => 6]);
+
+        config(['neltools.shopify.shop_domain' => 'test.myshopify.com', 'neltools.shopify.admin_access_token' => 'shpat_test',
+            'neltools.shopify.location_id' => 'gid://shopify/Location/1', 'neltools.shopify.enable_writes' => true]);
+        $n = 0;
+        Http::fake(['test.myshopify.com/*' => function ($request) use (&$n) {
+            $q = $request->data()['query'] ?? '';
+            if (str_contains($q, 'productSet')) {
+                $n++;
+
+                return Http::response(['data' => ['productSet' => ['product' => ['id' => 'gid://shopify/Product/'.$n, 'handle' => 'x',
+                    'variants' => ['nodes' => [['id' => 'gid://shopify/ProductVariant/'.$n]]]], 'userErrors' => []]]]);
+            }
+            if (str_contains($q, 'productVariants')) {
+                return Http::response(['data' => ['productVariants' => ['nodes' => []]]]);
+            }
+
+            return Http::response(['data' => ['publications' => ['nodes' => []], 'publishablePublish' => ['userErrors' => []],
+                'productUpdate' => ['userErrors' => []], 'collections' => ['pageInfo' => ['hasNextPage' => false], 'nodes' => []]]]);
+        }]);
+
+        // „wszystkie zaznaczone” = 6
+        $this->admin()->post('/dropxl/import', ['limit' => 'wszystkie'])->assertRedirect('/dropxl/import');
+        $svc = app(DropXlImportService::class);
+        $this->assertSame(6, $svc->pendingLeft());
+
+        // pierwszy kawałek (np. proces padł po 2 produktach) — zlecenie trwa dalej
+        $st = $svc->work(null, 2);
+        $this->assertSame('running', $st['state']);
+        $this->assertSame(2, $st['done']);
+        $this->assertSame(4, $svc->pendingLeft());
+        $this->assertSame(4, DropxlPick::count());   // odznaczone tylko faktycznie zaimportowane
+
+        // wznowienie dokańcza resztę, liczniki się sumują, jeden raport na całość
+        $st = $svc->work();
+        $this->assertSame('completed', $st['state']);
+        $this->assertSame(6, $st['done']);
+        $this->assertSame(6, $st['created']);
+        $this->assertSame(6, $st['limit']);
+        $this->assertSame(0, $svc->pendingLeft());
+        $this->assertSame(0, DropxlPick::count());
+        $this->assertSame(6, count(\App\Models\DropxlReport::find($st['report_id'])->items));
+        $this->assertNull($svc->work());   // nic więcej do zrobienia
     }
 }

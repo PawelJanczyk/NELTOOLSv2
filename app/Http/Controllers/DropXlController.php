@@ -363,28 +363,52 @@ class DropXlController extends Controller
 
     public function runImport(Request $request, DropXlImportService $import, DropXlCatalogService $catalog): RedirectResponse
     {
-        $limit = (int) $request->input('limit', 10);
-        $limit = in_array($limit, [10, 50, 100, 250], true) ? $limit : 10;
         if ($reason = $import->blocker()) {
             return redirect()->route('dropxl.import')->withErrors(['import' => $reason]);
         }
         if ($import->isRunning()) {
-            return redirect()->route('dropxl.import')->with('status', 'Import już trwa.');
+            return redirect()->route('dropxl.import')->with('status', 'Import już trwa — postęp widać poniżej.');
         }
-        $import->markQueued($limit);
-        if (! $catalog->launchInBackground('dropxl:import --limit='.$limit, 'dropxl-import.log')) {
-            // serwer nie pozwala na proces w tle — 10 produktów zrobimy od razu
-            @set_time_limit(300);
+        $choice = (string) $request->input('limit', 'wszystkie');
+        $picked = DropxlSetting::current()->import_mode !== 'all';
+        $available = $picked ? $import->pickedWaiting() : count($import->nextCandidates(1000));
+        $count = $choice === 'wszystkie' ? $available : min($available, in_array((int) $choice, [10, 50, 100, 250], true) ? (int) $choice : 10);
+        if ($count <= 0) {
+            return redirect()->route('dropxl.import')->withErrors(['import' => 'Brak zaznaczonych produktów do importu.']);
+        }
+        $import->startJob($count);
+        // Proces w tle na serwerze; jeśli nie wystartuje, podejmie go harmonogram (co minutę) albo ta strona.
+        $catalog->launchInBackground('dropxl:import --kolejka', 'dropxl-import.log');
+
+        return redirect()->route('dropxl.import')->with('status', "Import {$count} produktów ruszył i działa na serwerze — możesz zamknąć stronę, nie przerwie się.");
+    }
+
+    /** Krok importu wykonywany przez otwartą stronę, gdy proces w tle nie żyje (zapas na wypadek braku procesu w tle). */
+    public function importStep(DropXlImportService $import): JsonResponse
+    {
+        if ($import->pendingLeft() > 0 && ! $import->workerAlive()) {
+            @set_time_limit(120);
             try {
-                $import->importBatch($limit);
+                $import->work(null, 3);
             } catch (\Throwable $e) {
-                return redirect()->route('dropxl.import')->withErrors(['import' => $e->getMessage()]);
+                // błąd jest już w statusie
             }
         }
 
-        return redirect()->route('dropxl.import')->with('status', $import->publishesActive()
-            ? 'Import ruszył. Produkty trafiają do Shopify jako aktywne, w kanałach sprzedaży jak Songmics.'
-            : 'Import ruszył. Produkty trafiają do Shopify jako szkice, bez publikacji.');
+        return response()->json($import->status() + ['running' => $import->isRunning(), 'left' => $import->pendingLeft()]);
+    }
+
+    /** Zaznacz / odznacz pojedynczy produkt od razu (bez przycisku „Zapisz”). */
+    public function togglePick(Request $request): JsonResponse
+    {
+        $data = $request->validate(['sku' => ['required', 'string', 'max:64'], 'on' => ['required', 'boolean']]);
+        if ($data['on']) {
+            DropxlPick::firstOrCreate(['sku' => $data['sku']]);
+        } else {
+            DropxlPick::where('sku', $data['sku'])->delete();
+        }
+
+        return response()->json(['ok' => true, 'total' => DropxlPick::count()]);
     }
 
     public function reports(): View
@@ -446,7 +470,7 @@ class DropXlController extends Controller
 
     public function importStatus(DropXlImportService $import): JsonResponse
     {
-        return response()->json($import->status() + ['running' => $import->isRunning()]);
+        return response()->json($import->status() + ['running' => $import->isRunning(), 'left' => $import->pendingLeft(), 'alive' => $import->workerAlive()]);
     }
 
     public function saveGpsr(Request $request): RedirectResponse

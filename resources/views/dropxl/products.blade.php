@@ -73,7 +73,7 @@
         @php($imp = $importedOnPage[$p->sku] ?? null)
         <label class="dxl-card {{ isset($pickedOnPage[$p->sku]) ? 'on' : '' }}">
             <input type="hidden" name="visible[]" value="{{ $p->sku }}">
-            <div class="pick"><input type="checkbox" name="picked[]" value="{{ $p->sku }}" @checked(isset($pickedOnPage[$p->sku])) onchange="this.closest('.dxl-card').classList.toggle('on', this.checked)">
+            <div class="pick"><input type="checkbox" name="picked[]" value="{{ $p->sku }}" @checked(isset($pickedOnPage[$p->sku])) onchange="dxlPick(this)">
                 @if($imp === 'created')<span class="badge">w sklepie</span>@elseif($imp === 'skipped')<span class="badge" title="pominięty — powód w zakładce Import">pominięty</span>@elseif($imp === 'failed')<span class="badge">błąd</span>@endif</div>
             @if($p->images)<img src="{{ $p->images[0] }}" alt="" loading="lazy">@endif
             <div class="t">{{ $p->title }}</div>
@@ -94,13 +94,35 @@
     @endforelse
     </div>
     @if($products->count())
-        <div class="dxl-save"><button type="submit" class="btn">Zapisz zaznaczenie na tej stronie</button></div>
+        <div class="dxl-save"><span class="muted">Zaznaczenia zapisują się od razu po kliknięciu.</span></div>
     @endif
 </form>
 
 <div class="pagination">{{ $products->links() }}</div>
+<div id="dxl-saved" class="dxl-saved" hidden></div>
+<script>
+// Każde kliknięcie w checkbox zapisuje się od razu — nic nie ginie przy przejściu na inną stronę.
+function dxlPick(cb) {
+    const card = cb.closest('.dxl-card');
+    card.classList.toggle('on', cb.checked);
+    const box = document.getElementById('dxl-saved');
+    fetch(@json(route('dropxl.picks.toggle')), {
+        method: 'POST',
+        headers: {'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content, 'Accept': 'application/json', 'Content-Type': 'application/json'},
+        body: JSON.stringify({sku: cb.value, on: cb.checked}),
+    }).then((r) => r.json()).then((d) => {
+        box.textContent = '✓ zapisano · zaznaczonych do importu: ' + d.total;
+        box.hidden = false;
+    }).catch(() => {
+        box.textContent = '⚠ nie zapisano — sprawdź połączenie i kliknij jeszcze raz';
+        box.hidden = false;
+        cb.checked = !cb.checked; card.classList.toggle('on', cb.checked);
+    });
+}
+</script>
 
 <style>
+    .dxl-saved { position:fixed; bottom:16px; right:16px; background:#2e9e5b; color:#fff; padding:10px 14px; border-radius:8px; font-weight:600; z-index:50; }
     .dxl-filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
     .dxl-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px; }
     .dxl-card { display:block; background:var(--panel); border:2px solid var(--border); border-radius:10px; padding:8px; cursor:pointer; position:relative; }

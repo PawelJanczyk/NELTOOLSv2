@@ -34,6 +34,17 @@ class DropXlImportService
 
     public const CANCEL_KEY = 'dropxl:import_cancel';
 
+    /** Ile produktów zostało w bieżącym zleceniu importu (trwałe — przeżywa zamknięcie strony i restart procesu). */
+    public const LEFT_KEY = 'dropxl:import_left';
+
+    /** Lista produktów bieżącego zlecenia do raportu (zbierana przez wszystkie przebiegi). */
+    public const ITEMS_KEY = 'dropxl:import_items';
+
+    public const LOCK_KEY = 'dropxl:import_worker';
+
+    /** Po tylu sekundach bez znaku życia uznajemy, że proces importu padł i trzeba go wznowić. */
+    public const ALIVE_SECONDS = 90;
+
     /** Czy nowe produkty mają być od razu aktywne i opublikowane. */
     public function publishesActive(?DropxlSetting $settings = null): bool
     {
@@ -73,6 +84,66 @@ class DropXlImportService
     public function cancel(): void
     {
         Cache::put(self::CANCEL_KEY, true, now()->addHour());
+        Cache::forget(self::LEFT_KEY);
+        // jeśli żaden proces teraz nie pracuje — zamykamy zlecenie od razu
+        if (! $this->workerAlive()) {
+            $st = $this->status();
+            if (in_array($st['state'] ?? null, ['queued', 'running'], true)) {
+                $st['state'] = 'cancelled';
+                $st['current'] = null;
+                $this->reportItems = Cache::get(self::ITEMS_KEY, []);
+                $st['report_id'] = $this->saveReport($st);
+                $this->saveStatus($st);
+            }
+            Cache::forget(self::CANCEL_KEY);
+        }
+    }
+
+    /** Ile zostało w zleceniu (0 = brak zlecenia). */
+    public function pendingLeft(): int
+    {
+        return max(0, (int) Cache::get(self::LEFT_KEY, 0));
+    }
+
+    /** Czy jakiś proces właśnie importuje (status odświeżany przy każdym produkcie). */
+    public function workerAlive(): bool
+    {
+        $s = $this->status();
+
+        return ($s['state'] ?? null) === 'running' && (time() - ($s['updated'] ?? 0)) < self::ALIVE_SECONDS;
+    }
+
+    /** Zleca import $count produktów: działa w tle, przeżywa zamknięcie strony, wznawia się sam. */
+    public function startJob(int $count): void
+    {
+        $this->markQueued($count);
+        Cache::forever(self::LEFT_KEY, $count);
+        Cache::forget(self::ITEMS_KEY);
+    }
+
+    /**
+     * Przerabia zlecenie (z konsoli w tle, z harmonogramu albo krokami ze strony). $maxNow = najwyżej tyle produktów teraz.
+     * Zwraca null, gdy nie ma zlecenia albo inny proces już pracuje.
+     */
+    public function work(?callable $log = null, ?int $maxNow = null): ?array
+    {
+        if ($this->pendingLeft() === 0) {
+            return null;
+        }
+        $lock = Cache::lock(self::LOCK_KEY, 1800);
+        if (! $lock->get()) {
+            return null;
+        }
+        try {
+            $left = $this->pendingLeft();
+            if ($left === 0) {
+                return null;
+            }
+
+            return $this->importBatch($left, $log, true, $maxNow);
+        } finally {
+            $lock->release();
+        }
     }
 
     public function __construct(
@@ -226,10 +297,14 @@ class DropXlImportService
      *
      * @return array<int, array<string, mixed>>
      */
-    public function nextCandidates(int $limit): array
+    public function nextCandidates(int $limit, ?int $failedSince = null): array
     {
-        // Gotowe = utworzone albo trwale pominięte; produkty z błędem próbujemy ponownie.
-        $done = DropxlImport::whereIn('status', ['created', 'skipped'])->pluck('sku')->flip();
+        // Gotowe = utworzone albo trwale pominięte; produkty z błędem próbujemy ponownie (ale nie dwa razy w jednym zleceniu).
+        $doneQ = DropxlImport::query()->whereIn('status', ['created', 'skipped']);
+        if ($failedSince !== null) {
+            $doneQ->orWhere(fn ($q) => $q->where('status', 'failed')->where('updated_at', '>=', \Illuminate\Support\Carbon::createFromTimestamp($failedSince)));
+        }
+        $done = $doneQ->pluck('sku')->flip();
         if (DropxlSetting::current()->import_mode !== 'all') {
             return $this->pickedCandidates($limit, $done);
         }
@@ -307,8 +382,8 @@ class DropXlImportService
     {
         $s = $this->status();
 
-        return in_array($s['state'] ?? null, ['queued', 'running'], true)
-            && (time() - ($s['updated'] ?? 0)) < 600;
+        return $this->pendingLeft() > 0 || (in_array($s['state'] ?? null, ['queued', 'running'], true)
+            && (time() - ($s['updated'] ?? 0)) < 600);
     }
 
     public function markQueued(int $limit, string $kind = 'import'): void
@@ -326,6 +401,9 @@ class DropXlImportService
     {
         $this->reportItems[] = ['sku' => $sku, 'title' => mb_substr((string) $title, 0, 200), 'result' => $result,
             'message' => $message ? mb_substr($message, 0, 500) : null, 'product_id' => $productId];
+        if (($st['kind'] ?? null) === 'import') {
+            Cache::forever(self::ITEMS_KEY, $this->reportItems);
+        }
         array_unshift($st['recent'], ['sku' => $sku, 'title' => mb_substr((string) $title, 0, 140), 'result' => $result,
             'message' => $message ? mb_substr($message, 0, 220) : null]);
         $st['recent'] = array_slice($st['recent'], 0, 15);
@@ -374,21 +452,46 @@ class DropXlImportService
     }
 
     /** Importuje do $limit produktów. Wywoływane z konsoli (dropxl:import) albo z panelu. */
-    public function importBatch(int $limit = 10, ?callable $log = null): array
+    public function importBatch(int $limit = 10, ?callable $log = null, bool $resume = false, ?int $maxNow = null): array
     {
         if ($reason = $this->blocker()) {
-            $this->saveStatus(['state' => 'failed', 'error' => $reason]);
+            $this->saveStatus(['state' => 'failed', 'kind' => 'import', 'error' => $reason]);
+            Cache::forget(self::LEFT_KEY);
             throw new RuntimeException($reason);
         }
 
         $settings = DropxlSetting::current();
         $overrides = $this->pricing->categoryOverrides();
-        $batch = (int) DropxlImport::max('batch') + 1;
         $active = $this->publishesActive($settings);
-        $candidates = $this->nextCandidates($limit);
-        $this->reportItems = [];
-        $st = ['state' => 'running', 'kind' => 'import', 'limit' => count($candidates), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
-            'batch' => $batch, 'current' => null, 'recent' => [], 'started' => (int) ($this->status()['started'] ?? time()), 'active' => $active];
+        $prev = $this->status();
+        $continuing = $resume && ($prev['kind'] ?? null) === 'import' && in_array($prev['state'] ?? null, ['queued', 'running'], true);
+        if (! $resume) {
+            Cache::forever(self::LEFT_KEY, $limit);
+        }
+        $jobStarted = (int) ($prev['started'] ?? time());
+        // produkty, które w TYM zleceniu już raz dały błąd, nie wracają w kółko
+        $candidates = $this->nextCandidates($limit, $continuing ? $jobStarted : null);
+        if ($maxNow !== null) {
+            $candidates = array_slice($candidates, 0, max(1, $maxNow));
+        }
+        if ($continuing) {
+            $st = $prev;
+            $st['state'] = 'running';
+            $st['active'] = $active;
+            $st['recent'] = $st['recent'] ?? [];
+            $batch = (int) ($st['batch'] ?? 0) ?: (int) DropxlImport::max('batch') + 1;
+            $st['batch'] = $batch;
+            $this->reportItems = Cache::get(self::ITEMS_KEY, []);
+        } else {
+            $batch = (int) DropxlImport::max('batch') + 1;
+            $this->reportItems = [];
+            Cache::forget(self::ITEMS_KEY);
+            $st = ['state' => 'running', 'kind' => 'import', 'limit' => count($candidates), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
+                'batch' => $batch, 'current' => null, 'recent' => [], 'started' => (int) ($prev['started'] ?? time()), 'active' => $active];
+            if (! $resume) {
+                Cache::forever(self::LEFT_KEY, count($candidates));
+            }
+        }
         $this->saveStatus($st);
 
         foreach ($candidates as $c) {
@@ -442,14 +545,26 @@ class DropXlImportService
                 \App\Models\DropxlPick::where('sku', $p->sku)->delete();
             }
             $st['done']++;
+            Cache::forever(self::LEFT_KEY, max(0, $this->pendingLeft() - 1));
             $this->saveStatus($st);
         }
 
-        if ($st['state'] === 'running') {
-            $st['state'] = 'completed';
+        if ($st['state'] === 'cancelled') {
+            Cache::forget(self::LEFT_KEY);
+        } elseif ($candidates === [] || $this->pendingLeft() === 0 || $st['done'] >= ($st['limit'] ?? 0)
+            || ($maxNow === null && count($candidates) < $limit)) {
+            $st['state'] = 'completed';   // zlecenie skończone (albo nie ma już czego importować)
+            Cache::forget(self::LEFT_KEY);
+        } else {
+            $st['current'] = null;        // kawałek zrobiony, reszta w kolejnym przebiegu
+            $this->saveStatus($st);
+
+            return $st;
         }
+        Cache::forget(self::CANCEL_KEY);
         $st['current'] = null;
         $st['report_id'] = $this->saveReport($st);
+        Cache::forget(self::ITEMS_KEY);
         $this->saveStatus($st);
 
         return $st;
