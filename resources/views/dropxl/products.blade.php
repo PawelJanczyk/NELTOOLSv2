@@ -6,6 +6,15 @@
 <p class="sub">Tak wyglądają dane z DropXL dla wybranych kategorii, zanim cokolwiek trafi do Shopify. Po 10 na stronę.
     <a href="{{ route('dropxl.index') }}">← kategorie</a> · <a href="{{ route('dropxl.prices') }}">ceny i filtry</a></p>
 
+@if($products->total() > 0)
+    @if($brandLeaks === 0)
+        <p class="muted" style="margin:0 0 12px">✓ Kontrola: żaden pobrany produkt nie zawiera nazwy hurtowni (tytuły, opisy, parametry, marka). Usuwamy ją automatycznie przy pobieraniu.</p>
+    @else
+        <p class="dxl-warn" style="margin:0 0 12px;background:rgba(255,80,80,.12);border:1px solid rgba(255,80,80,.5);border-radius:8px;padding:10px 12px">
+            Uwaga: {{ $brandLeaks }} produktów nadal zawiera nazwę hurtowni — kliknij „Synchronizuj”, aby pobrać je ponownie z czyszczeniem. Takie produkty nie zostaną wysłane do Shopify.</p>
+    @endif
+@endif
+
 <form method="GET" class="row-actions" style="margin-bottom:14px">
     <select name="kategoria" onchange="this.form.submit()">
         <option value="">Wszystkie wybrane kategorie ({{ number_format($products->total(), 0, ',', ' ') }})</option>

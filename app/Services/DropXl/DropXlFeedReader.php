@@ -22,6 +22,10 @@ class DropXlFeedReader
     /** Liczba pominiętych wierszy w ostatnim odczycie. */
     public int $skipped = 0;
 
+    public function __construct(private readonly DropXlBrandScrubber $scrubber = new DropXlBrandScrubber())
+    {
+    }
+
     /**
      * @return Generator<int, array<string, mixed>>
      */
@@ -62,7 +66,7 @@ class DropXlFeedReader
                 }
 
                 $sku = $get('SKU');
-                $title = $get('Product_title') ?: $get('Title');
+                $title = $this->scrubber->title($get('Product_title') ?: $get('Title'), $sku);
                 $category = $this->normalizeCategory($get('Category'));
                 if ($sku === '' || $title === '' || $category === '' || $images === []) {
                     $this->skipped++;
@@ -75,19 +79,19 @@ class DropXlFeedReader
                     'title' => $title,
                     'category_path' => $category,
                     'google_category_id' => $get('Category_id') ?: null,
-                    'brand' => $get('Brand') ?: null,
+                    'brand' => $this->scrubber->text($get('Brand') ?: null),
                     'stock' => max(0, (int) $get('Stock')),
                     'b2b_price' => $this->price($get('B2B price')),
                     'webshop_price' => $this->price($get('Webshop price')),
                     'parcel_or_pallet' => strtolower($get('Parcel_or_pallet')) ?: null,
                     'packages' => $get('Number_of_packages') !== '' ? (int) $get('Number_of_packages') : null,
                     'weight' => $this->price($get('Weight')),
-                    'color' => $get('Color') ?: null,
-                    'size' => mb_substr($get('Size'), 0, 191) ?: null,
+                    'color' => $this->scrubber->text($get('Color') ?: null),
+                    'size' => $this->scrubber->text(mb_substr($get('Size'), 0, 191) ?: null),
                     'delivery_days' => $get('estimated_total_delivery_time') !== '' ? (int) $get('estimated_total_delivery_time') : null,
                     'images' => $images,
-                    'description_html' => $get('HTML_description') ?: ($get('Description') ?: null),
-                    'properties_html' => $get('Properties') ?: null,
+                    'description_html' => $this->scrubber->html($get('HTML_description') ?: ($get('Description') ?: null)) ?: null,
+                    'properties_html' => $this->scrubber->html($get('Properties') ?: null) ?: null,
                     'link' => mb_substr($get('Link'), 0, 500) ?: null,
                 ];
             }

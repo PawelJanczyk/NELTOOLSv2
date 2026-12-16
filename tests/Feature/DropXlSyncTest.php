@@ -147,4 +147,23 @@ class DropXlSyncTest extends TestCase
     {
         $this->admin()->get('/dropxl')->assertOk()->assertSee('2. Pobrane produkty')->assertSee('/dropxl/produkty', false);
     }
+
+    public function test_stored_products_have_no_supplier_brand_and_panel_confirms_it(): void
+    {
+        \App\Models\DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        $path = tempnam(sys_get_temp_dir(), 'dxl').'.csv';
+        file_put_contents($path, "SKU,Title,Category,Image 1,Stock,B2B price,Webshop price,EAN,Brand,HTML_description\n"
+            .'A1,vidaXL Szafka RTV,Meble > Szafki RTV,https://vdxl.im/1.jpg,5,100.00,151.99,8718475000001,vidaXL,'
+            .'"<p>Szafka vidaXL. <a href=""https://vdxl.im/gpsr.pdf"">GPSR</a></p>"'."\n");
+
+        app(DropXlCatalogService::class)->processFile($path);
+        @unlink($path);
+
+        $p = \App\Models\DropxlProduct::first();
+        $this->assertSame('Szafka RTV', $p->title);
+        $this->assertNull($p->brand);
+        $this->assertSame('<p>Szafka.</p>', $p->description_html);
+
+        $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('żaden pobrany produkt nie zawiera nazwy hurtowni');
+    }
 }

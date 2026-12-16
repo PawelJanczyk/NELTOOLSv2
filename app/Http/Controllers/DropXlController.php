@@ -219,6 +219,12 @@ class DropXlController extends Controller
             'category' => $category,
             'settings' => DropxlSetting::current(),
             'overrides' => app(DropXlPricing::class)->categoryOverrides(),
+            // Kontrola: ile zapisanych produktów nadal zawiera nazwę hurtowni (powinno być 0).
+            'brandLeaks' => DropxlProduct::where(function ($q): void {
+                foreach (['title', 'description_html', 'properties_html', 'brand', 'color', 'size'] as $col) {
+                    $q->orWhere($col, 'like', '%vida%xl%')->orWhere($col, 'like', '%vdxl%');
+                }
+            })->count(),
         ]);
     }
 }
