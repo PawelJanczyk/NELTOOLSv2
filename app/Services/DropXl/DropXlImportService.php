@@ -5,15 +5,17 @@ namespace App\Services\DropXl;
 use App\Models\DropxlImport;
 use App\Models\DropxlProduct;
 use App\Models\DropxlSetting;
+use App\Models\SyncSetting;
 use App\Services\ShopifyClient;
 use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 use Throwable;
 
 /**
- * Import produktów DropXL do Shopify — ZAWSZE jako szkic (DRAFT) i BEZ publikacji w żadnym kanale
- * (sklep internetowy, Google & YouTube, Facebook…). Nic nie trafia do Google Merchant, dopóki
- * produkt nie zostanie ręcznie aktywowany i opublikowany w kanale Google.
+ * Import produktów DropXL do Shopify. Ustawienie dropxl_settings.new_status:
+ *  - active (domyślnie) — produkt od razu ACTIVE i opublikowany w tych samych kanałach sprzedaży,
+ *    co produkty Songmics (lista kanałów z ustawień synchronizacji Songmics),
+ *  - draft — szkic bez publikacji w żadnym kanale.
  *
  * Zabezpieczenia:
  *  - pomijamy produkty, które już są w sklepie (to samo SKU albo EAN) — żadnych duplikatów,
@@ -29,6 +31,41 @@ class DropXlImportService
     public const SUPPLIER = 'dropxl';
 
     public const TAG = 'nel-import-test';
+
+    public const CANCEL_KEY = 'dropxl:import_cancel';
+
+    /** Czy nowe produkty mają być od razu aktywne i opublikowane. */
+    public function publishesActive(?DropxlSetting $settings = null): bool
+    {
+        return (($settings ?? DropxlSetting::current())->new_status ?? 'active') !== 'draft';
+    }
+
+    /** Kanały sprzedaży: te same co dla Songmics (puste ustawienie = wszystkie kanały). */
+    public function channelNames(): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', (string) (SyncSetting::current()->sales_channels ?? '')))));
+    }
+
+    /** Publikuje produkt w kanałach jak Songmics. Zwraca null albo opis problemu. */
+    private function publish(string $productId): ?string
+    {
+        try {
+            $ids = $this->shopify->resolvePublicationIds($this->channelNames());
+            if ($ids === []) {
+                return 'Nie znaleziono kanałów sprzedaży (sprawdź uprawnienie read_publications) — produkt aktywny, ale nieopublikowany.';
+            }
+            $this->shopify->publishProduct($productId, $ids);
+
+            return null;
+        } catch (Throwable $e) {
+            return 'Aktywny, ale publikacja w kanałach nie powiodła się: '.mb_substr($e->getMessage(), 0, 300);
+        }
+    }
+
+    public function cancel(): void
+    {
+        Cache::put(self::CANCEL_KEY, true, now()->addHour());
+    }
 
     public function __construct(
         private readonly ShopifyClient $shopify,
@@ -227,9 +264,60 @@ class DropXlImportService
             && (time() - ($s['updated'] ?? 0)) < 600;
     }
 
-    public function markQueued(int $limit): void
+    public function markQueued(int $limit, string $kind = 'import'): void
     {
-        $this->saveStatus(['state' => 'queued', 'limit' => $limit, 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0, 'current' => null]);
+        Cache::forget(self::CANCEL_KEY);
+        $this->saveStatus(['state' => 'queued', 'kind' => $kind, 'limit' => $limit, 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
+            'current' => null, 'recent' => [], 'started' => time()]);
+    }
+
+    /** Dopisuje pozycję do listy „ostatnio przetworzone” (max 15, najnowsze na górze). */
+    private function pushRecent(array &$st, string $sku, ?string $title, string $result, ?string $message = null): void
+    {
+        array_unshift($st['recent'], ['sku' => $sku, 'title' => mb_substr((string) $title, 0, 140), 'result' => $result,
+            'message' => $message ? mb_substr($message, 0, 220) : null]);
+        $st['recent'] = array_slice($st['recent'], 0, 15);
+    }
+
+    /** Aktywuje i publikuje produkty utworzone wcześniej jako szkice (bez tych, które zniknęły z oferty). */
+    public function activateCreated(?callable $log = null): array
+    {
+        if ($reason = $this->blocker()) {
+            $this->saveStatus(['state' => 'failed', 'kind' => 'activate', 'error' => $reason]);
+            throw new RuntimeException($reason);
+        }
+        $rows = DropxlImport::where('status', 'created')->whereNotNull('shopify_product_id')->whereNull('missing_since')->orderBy('id')->get();
+        $st = ['state' => 'running', 'kind' => 'activate', 'limit' => $rows->count(), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
+            'current' => null, 'recent' => [], 'started' => time()];
+        $this->saveStatus($st);
+        foreach ($rows as $imp) {
+            if (Cache::pull(self::CANCEL_KEY)) {
+                $st['state'] = 'cancelled';
+                break;
+            }
+            $st['current'] = $imp->title;
+            $this->saveStatus($st);
+            $log && $log("→ {$imp->sku} {$imp->title}");
+            try {
+                $this->shopify->setProductStatus($imp->shopify_product_id, 'ACTIVE');
+                $problem = $this->publish($imp->shopify_product_id);
+                $imp->update(['message' => $problem]);
+                $st['created']++;
+                $this->pushRecent($st, $imp->sku, $imp->title, $problem ? 'warn' : 'created', $problem);
+            } catch (Throwable $e) {
+                $st['failed']++;
+                $this->pushRecent($st, $imp->sku, $imp->title, 'failed', $e->getMessage());
+            }
+            $st['done']++;
+            $this->saveStatus($st);
+        }
+        if ($st['state'] === 'running') {
+            $st['state'] = 'completed';
+        }
+        $st['current'] = null;
+        $this->saveStatus($st);
+
+        return $st;
     }
 
     /** Importuje do $limit produktów. Wywoływane z konsoli (dropxl:import) albo z panelu. */
@@ -243,11 +331,17 @@ class DropXlImportService
         $settings = DropxlSetting::current();
         $overrides = $this->pricing->categoryOverrides();
         $batch = (int) DropxlImport::max('batch') + 1;
+        $active = $this->publishesActive($settings);
         $candidates = $this->nextCandidates($limit);
-        $st = ['state' => 'running', 'limit' => count($candidates), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0, 'batch' => $batch, 'current' => null];
+        $st = ['state' => 'running', 'kind' => 'import', 'limit' => count($candidates), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
+            'batch' => $batch, 'current' => null, 'recent' => [], 'started' => (int) ($this->status()['started'] ?? time()), 'active' => $active];
         $this->saveStatus($st);
 
         foreach ($candidates as $c) {
+            if (Cache::pull(self::CANCEL_KEY)) {
+                $st['state'] = 'cancelled';
+                break;
+            }
             $p = DropxlProduct::where('sku', $c['sku'])->first();
             if ($p === null) {
                 continue;
@@ -263,31 +357,38 @@ class DropXlImportService
                 if ($problem !== null) {
                     DropxlImport::updateOrCreate(['sku' => $p->sku], $record + ['status' => 'skipped', 'message' => $problem]);
                     $st['skipped']++;
+                    $this->pushRecent($st, $p->sku, $p->title, 'skipped', $problem);
                 } elseif ($existing = $this->shopify->findVariantBySkuOrBarcode($p->sku, $p->ean)) {
                     DropxlImport::updateOrCreate(['sku' => $p->sku], $record + [
                         'status' => 'skipped', 'shopify_product_id' => $existing['product_id'],
                         'message' => 'Już jest w sklepie: „'.mb_substr($existing['title'], 0, 120).'” ('.$existing['status'].') — nie tworzę duplikatu.',
                     ]);
                     $st['skipped']++;
+                    $this->pushRecent($st, $p->sku, $p->title, 'skipped', 'Już jest w sklepie — bez duplikatu.');
                 } else {
                     $quote = $this->pricing->quote($p->b2b_price, $p->webshop_price, $settings, $this->pricing->markupForPath($p->category_path, $overrides));
-                    $created = $this->shopify->createProduct($this->payload($p, $settings, $quote['price']));
+                    $created = $this->shopify->createProduct($this->payload($p, $settings, $quote['price'], $active));
+                    $warning = $active ? $this->publish($created['product_id']) : null;
                     DropxlImport::updateOrCreate(['sku' => $p->sku], $record + [
                         'status' => 'created', 'shopify_product_id' => $created['product_id'],
-                        'shopify_variant_id' => $created['variant_id'], 'price' => $quote['price'], 'message' => null,
+                        'shopify_variant_id' => $created['variant_id'], 'price' => $quote['price'], 'message' => $warning,
                         'last_stock' => max(0, (int) $p->stock), 'synced_at' => now(),
                     ]);
                     $st['created']++;
+                    $this->pushRecent($st, $p->sku, $p->title, $warning ? 'warn' : 'created', $warning);
                 }
             } catch (Throwable $e) {
                 DropxlImport::updateOrCreate(['sku' => $p->sku], $record + ['status' => 'failed', 'message' => mb_substr($e->getMessage(), 0, 2000)]);
                 $st['failed']++;
+                $this->pushRecent($st, $p->sku, $p->title, 'failed', $e->getMessage());
             }
             $st['done']++;
             $this->saveStatus($st);
         }
 
-        $st['state'] = 'completed';
+        if ($st['state'] === 'running') {
+            $st['state'] = 'completed';
+        }
         $st['current'] = null;
         $this->saveStatus($st);
 
@@ -316,7 +417,7 @@ class DropXlImportService
     }
 
     /** Dane produktu do Shopify. */
-    public function payload(DropxlProduct $p, DropxlSetting $settings, float $price): array
+    public function payload(DropxlProduct $p, DropxlSetting $settings, float $price, ?bool $active = null): array
     {
         $body = trim((string) $p->description_html);
         if ($p->properties_html) {
@@ -327,7 +428,8 @@ class DropXlImportService
         $rules = $this->rulesForPath($p->category_path);
         $collection = $this->collectionId($rules['collection']);
 
-        // Celowo NIE wywołujemy publishProduct — produkt nie trafia do żadnego kanału sprzedaży.
+        $active ??= $this->publishesActive($settings);
+
         return [
             'title' => $p->title,
             'body_html' => $body,
@@ -335,7 +437,7 @@ class DropXlImportService
             'supplier' => self::SUPPLIER,
             'product_type' => $this->productType($p),
             'tags' => array_values(array_unique(array_merge([self::TAG], $rules['tags']))),
-            'status' => 'DRAFT',          // szkic: niewidoczny w sklepie i w Google
+            'status' => $active ? 'ACTIVE' : 'DRAFT',
             'sku' => $p->sku,
             'barcode' => $p->ean,
             'price' => $price,

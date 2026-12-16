@@ -220,6 +220,8 @@ class DropXlController extends Controller
             'gpsrMissing' => ! DropxlSetting::current()->gpsr_manufacturer,
             'categoryRows' => $this->categoryRows(),
             'mode' => DropxlSetting::current()->import_mode,
+            'newStatus' => $import->publishesActive() ? 'active' : 'draft',
+            'channels' => $import->channelNames(),
             'pickedTotal' => DropxlPick::count(),
             'offer' => app(\App\Services\DropXl\DropXlOfferSync::class)->status(),
             'offerEvery' => (int) (DropxlSetting::current()->offer_every_hours ?: 3),
@@ -359,7 +361,48 @@ class DropXlController extends Controller
             }
         }
 
-        return redirect()->route('dropxl.import')->with('status', 'Import ruszył. Produkty trafiają do Shopify jako szkice, bez publikacji.');
+        return redirect()->route('dropxl.import')->with('status', $import->publishesActive()
+            ? 'Import ruszył. Produkty trafiają do Shopify jako aktywne, w kanałach sprzedaży jak Songmics.'
+            : 'Import ruszył. Produkty trafiają do Shopify jako szkice, bez publikacji.');
+    }
+
+    public function cancelImport(DropXlImportService $import): RedirectResponse
+    {
+        $import->cancel();
+
+        return redirect()->route('dropxl.import')->with('status', 'Zatrzymuję import — skończy bieżący produkt i stanie.');
+    }
+
+    public function saveNewStatus(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['new_status' => ['required', 'in:active,draft']]);
+        DropxlSetting::current()->update($data);
+
+        return redirect()->route('dropxl.import')->with('status', $data['new_status'] === 'active'
+            ? 'Nowe produkty będą od razu aktywne i opublikowane w kanałach jak Songmics.'
+            : 'Nowe produkty będą trafiać jako szkice, bez publikacji.');
+    }
+
+    public function activateImported(DropXlImportService $import, DropXlCatalogService $catalog): RedirectResponse
+    {
+        if ($reason = $import->blocker()) {
+            return redirect()->route('dropxl.import')->withErrors(['import' => $reason]);
+        }
+        if ($import->isRunning()) {
+            return redirect()->route('dropxl.import')->with('status', 'Import już trwa.');
+        }
+        $n = DropxlImport::where('status', 'created')->whereNotNull('shopify_product_id')->whereNull('missing_since')->count();
+        $import->markQueued($n, 'activate');
+        if (! $catalog->launchInBackground('dropxl:import --aktywuj', 'dropxl-import.log')) {
+            @set_time_limit(300);
+            try {
+                $import->activateCreated();
+            } catch (\Throwable $e) {
+                return redirect()->route('dropxl.import')->withErrors(['import' => $e->getMessage()]);
+            }
+        }
+
+        return redirect()->route('dropxl.import')->with('status', 'Aktywuję wcześniej utworzone szkice i publikuję je w kanałach.');
     }
 
     public function importStatus(DropXlImportService $import): JsonResponse

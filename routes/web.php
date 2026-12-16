@@ -57,6 +57,9 @@ Route::middleware('admin')->group(function () {
     Route::post('/dropxl/import/tryb', [DropXlController::class, 'saveImportMode'])->name('dropxl.import.mode');
     Route::post('/dropxl/stany/czestotliwosc', [DropXlController::class, 'saveOfferInterval'])->name('dropxl.offer.interval');
     Route::post('/dropxl/stany', [DropXlController::class, 'runOffer'])->name('dropxl.offer');
+    Route::post('/dropxl/import/stop', [DropXlController::class, 'cancelImport'])->name('dropxl.import.cancel');
+    Route::post('/dropxl/import/status-nowych', [DropXlController::class, 'saveNewStatus'])->name('dropxl.import.newstatus');
+    Route::post('/dropxl/import/aktywuj', [DropXlController::class, 'activateImported'])->name('dropxl.import.activate');
     Route::get('/dropxl/import/postep', [DropXlController::class, 'importStatus'])->name('dropxl.import.status');
     Route::get('/dropxl/ceny', [DropXlController::class, 'prices'])->name('dropxl.prices');
     Route::post('/dropxl/ceny', [DropXlController::class, 'savePrices'])->name('dropxl.prices.save');
