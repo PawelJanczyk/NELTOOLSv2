@@ -97,6 +97,20 @@ class DropXlPricesTest extends TestCase
         $res = $this->withSession(['admin_authenticated' => true])->get('/dropxl/produkty')->assertOk();
         $res->assertSee('Produkt P01')->assertSee('Produkt P10');
         $res->assertSee('Dobry opis', false)->assertDontSee('<script>alert(1)</script>', false);
-        $this->assertSame(min(48, DropxlProduct::count()), $res->viewData('products')->count());
+        $this->assertSame(min(100, DropxlProduct::count()), $res->viewData('products')->count());
+    }
+
+    public function test_products_page_per_page_selector_is_remembered(): void
+    {
+        for ($i = 1; $i <= 120; $i++) {
+            $this->product(sprintf('Q%03d', $i), ['stock' => 5]);
+        }
+        $this->withSession(['admin_authenticated' => true]);
+
+        $this->assertSame(100, $this->get('/dropxl/produkty')->viewData('products')->count());
+        $this->assertSame(48, $this->get('/dropxl/produkty?na_stronie=48')->viewData('products')->count());
+        $this->assertSame(48, $this->get('/dropxl/produkty')->viewData('products')->count());
+        $this->assertSame(120, $this->get('/dropxl/produkty?na_stronie=200')->viewData('products')->count());
+        $this->assertSame(120, $this->get('/dropxl/produkty?na_stronie=999')->viewData('products')->count());
     }
 }
