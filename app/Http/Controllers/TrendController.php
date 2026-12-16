@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\DropxlPick;
+use App\Models\GoogleConnection;
 use App\Models\TrendKeyword;
 use App\Models\TrendReport;
 use App\Models\TrendSetting;
+use App\Services\Google\GoogleAuth;
 use App\Services\Trends\TrendReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -31,6 +33,10 @@ class TrendController extends Controller
             'pickedCount' => $picked->count(),
             'settings' => TrendSetting::current(),
             'mailConfigured' => TrendReportService::mailConfigured(),
+            'google' => $google = GoogleConnection::current(),
+            'googleOptions' => GoogleController::options(app(GoogleAuth::class), $google),
+            'mailer' => (string) config('mail.default'),
+            'mailFrom' => (string) config('mail.from.address'),
             'monthCost' => (float) TrendReport::where('created_at', '>=', now()->startOfMonth())->sum('cost_pln'),
         ]);
     }
@@ -51,7 +57,7 @@ class TrendController extends Controller
         return response()->json(['pending' => $p !== null, 'status' => $p?->status]);
     }
 
-    /** "Dodaj do wyboru" — zaznaczone produkty trafiają do wyboru DropXL (import nadal ręczny, jako szkice). */
+    /** "Dodaj do wyboru" — zaznaczone produkty trafiają do wyboru DropXL (import nadal uruchamiany ręcznie). */
     public function pick(Request $request): RedirectResponse
     {
         $data = $request->validate(['sku' => ['array'], 'sku.*' => ['string', 'max:64']]);
@@ -61,7 +67,7 @@ class TrendController extends Controller
         }
 
         return redirect()->to(url()->previous())->with('status',
-            "Dodano do wyboru DropXL: {$added}. Razem wybranych do importu: ".DropxlPick::count().'. Import zrobisz w DropXL → Import do Shopify (jako szkice).');
+            "Dodano do wyboru DropXL: {$added}. Razem wybranych do importu: ".DropxlPick::count().'. Import zrobisz w DropXL → Import do Shopify.');
     }
 
     public function saveSettings(Request $request): RedirectResponse

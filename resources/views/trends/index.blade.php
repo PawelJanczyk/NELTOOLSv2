@@ -3,7 +3,8 @@
 @section('content')
 @php
     $dirLabel = ['rosnie' => '↑ rośnie', 'stabilny' => '→ stabilny', 'sezonowy' => '☀ sezonowy'];
-    $srcLabel = ['google_trends' => 'Google Trends (Polska)', 'sales' => 'Sprzedaż nelhome.pl', 'ai' => 'Analiza AI'];
+    $srcLabel = ['google_trends' => 'Google Trends (Polska)', 'sales' => 'Sprzedaż nelhome.pl', 'merchant' => 'Bestsellery Google Zakupy (Merchant Center)',
+        'search_console' => 'Zapytania z Google (Search Console)', 'ai' => 'Analiza AI'];
     $tz = 'Europe/Warsaw';
 @endphp
 <style>
@@ -27,7 +28,7 @@
 <h1>Trendy zakupowe</h1>
 <p class="sub">Agent sprawdza, czego ludzie szukają w Google i co sprzedaje się w nelhome.pl, a potem szuka pasujących produktów w katalogu DropXL.
     Raport powstaje o {{ implode(' i ', $settings->times()) ?: '—' }} (czas polski){{ $settings->email ? ' i trafia na '.$settings->email : '' }}.
-    <strong>Nic nie trafia do sklepu samo</strong> — zaznaczone produkty dodajesz do wyboru DropXL, a import robisz jak zawsze, jako szkice.</p>
+    <strong>Nic nie trafia do sklepu samo</strong> — zaznaczone produkty dodajesz do wyboru DropXL, a import uruchamiasz jak zawsze w DropXL → Import do Shopify.</p>
 
 <div class="panel row-actions" style="justify-content:space-between">
     <div class="row-actions">
@@ -64,6 +65,9 @@
                 · koszt {{ number_format($report->cost_pln, 2, ',', ' ') }} zł
                 @if($report->emailed_at) · wysłany e-mailem ✓ @elseif($report->email_error) · e-mail: błąd @endif</span>
         </div>
+        @if($report->email_error)
+            <div class="flash err" style="margin-top:10px">E-mail z tym raportem nie wyszedł: {{ $report->email_error }}</div>
+        @endif
         @if($report->summary)<p style="font-size:16px;margin:12px 0">{{ $report->summary }}</p>@endif
         <ul class="tr-src muted" style="font-size:13px;margin:0;padding-left:18px">
             @foreach(($report->sources ?? []) as $key => $src)
@@ -151,6 +155,110 @@
     </div>
 </div>
 
+
+<details class="panel" id="google" @if(! $google->isConnected() || ! $google->merchant_account_id || ! $google->search_console_site || $errors->has('google') || $errors->has('client_id') || $errors->has('client_secret')) open @endif>
+    <summary style="cursor:pointer"><strong>Połączenie z Google (Merchant Center + Search Console)</strong>
+        <span class="muted">— @if($google->isConnected()) połączono ✓
+            {{ $google->merchant_account_id ? '· Merchant Center ✓' : '· wybierz Merchant Center' }}
+            {{ $google->search_console_site ? '· Search Console ✓' : '· wybierz Search Console' }}
+            @else nie połączono @endif</span></summary>
+
+    <p class="muted" style="margin-top:12px">Dzięki temu agent widzi, co <strong>najczęściej kupują Polacy w Google Zakupy</strong> (meble, dom i ogród) oraz
+        czego ludzie szukają w Google, zanim trafią na nelhome.pl. Aplikacja tylko <strong>czyta</strong> te dane — niczego nie zmienia na Twoim koncie Google.
+        Jednorazowa konfiguracja zajmie ok. 10 minut.</p>
+    @if($google->last_error)
+        <div class="flash err">Ostatni błąd Google: {{ $google->last_error }}</div>
+    @endif
+
+    @if(! $google->isConnected())
+    <ol style="line-height:1.7;padding-left:20px">
+        <li>Otwórz <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud → Nowy projekt</a>
+            i zaloguj się <strong>tym kontem Google, które ma dostęp do Merchant Center i Search Console</strong> sklepu.
+            Nazwa projektu: <code>NELTOOLS</code> → „Utwórz”. Upewnij się, że u góry strony jest wybrany ten projekt.</li>
+        <li>Włącz dwa interfejsy (na każdej stronie kliknij niebieski przycisk „Włącz”):
+            <a href="https://console.cloud.google.com/apis/library/merchantapi.googleapis.com" target="_blank" rel="noopener">Merchant API</a> oraz
+            <a href="https://console.cloud.google.com/apis/library/searchconsole.googleapis.com" target="_blank" rel="noopener">Google Search Console API</a>.</li>
+        <li>Otwórz <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> → „Rozpocznij”:
+            nazwa aplikacji <code>NELTOOLS</code>, Twój e-mail, odbiorcy: <strong>Zewnętrzni</strong>, zaakceptuj i „Utwórz”.
+            Następnie w menu po lewej „Odbiorcy” kliknij <strong>„Opublikuj aplikację”</strong> (bez tego Google odłącza dostęp po 7 dniach).</li>
+        <li>W menu po lewej „Klienci” → „Utwórz klienta” → Typ aplikacji: <strong>Aplikacja internetowa</strong>, nazwa: <code>NELTOOLS</code>.
+            W polu „Autoryzowane identyfikatory URI przekierowania” kliknij „Dodaj URI” i wklej dokładnie:<br>
+            <code style="user-select:all;background:var(--panel2);padding:3px 8px;border-radius:6px">{{ app(\App\Services\Google\GoogleAuth::class)->redirectUri() }}</code><br>
+            Kliknij „Utwórz”, a potem skopiuj <strong>Identyfikator klienta</strong> i <strong>Tajny klucz klienta</strong> do pól poniżej.</li>
+    </ol>
+    @endif
+
+    <form method="POST" action="{{ route('google.client') }}" class="grid cols-2" style="align-items:end">
+        @csrf
+        <div class="field" style="margin:0">
+            <label>Identyfikator klienta (Client ID)</label>
+            <input type="text" name="client_id" value="{{ old('client_id', $google->client_id) }}" placeholder="....apps.googleusercontent.com" autocomplete="off">
+        </div>
+        <div class="field" style="margin:0">
+            <label>Tajny klucz klienta (Client secret) {{ $google->client_secret ? '— zapisany, zostaw puste, by nie zmieniać' : '' }}</label>
+            <input type="password" name="client_secret" value="" autocomplete="new-password">
+        </div>
+        <div><button class="btn secondary" type="submit">Zapisz dane klienta</button></div>
+    </form>
+
+    <div class="row-actions" style="margin-top:16px">
+        @if($google->hasClient())
+            <form method="POST" action="{{ route('google.connect') }}">@csrf
+                <button class="btn" type="submit">{{ $google->isConnected() ? 'Połącz ponownie z Google' : '5. Połącz z Google' }}</button>
+            </form>
+        @endif
+        @if($google->isConnected())
+            <form method="POST" action="{{ route('google.disconnect') }}">@csrf
+                <button class="btn ghost" type="submit">Odłącz</button>
+            </form>
+            <span class="muted" style="font-size:13px">połączono {{ $google->connected_at?->setTimezone($tz)->format('d.m.Y H:i') }}</span>
+        @endif
+    </div>
+    @if($google->hasClient() && ! $google->isConnected())
+        <p class="muted" style="font-size:13px">Po kliknięciu wybierz konto Google. Jeśli pojawi się „Google nie zweryfikował tej aplikacji”, kliknij
+            „Zaawansowane” → „Przejdź do NELTOOLS” — to Twoja własna aplikacja. Zaznacz oba uprawnienia i kliknij „Dalej”.</p>
+    @endif
+
+    @if($google->isConnected())
+        <form method="POST" action="{{ route('google.targets') }}" style="margin-top:16px">
+            @csrf
+            @foreach($googleOptions['errors'] as $err)
+                <p class="muted" style="font-size:13px;color:#ffbe4d">⚠ {{ $err }}</p>
+            @endforeach
+            <div class="grid cols-2">
+                <div class="field">
+                    <label>6. Konto Merchant Center (numer konta — widać go w prawym górnym rogu Merchant Center)</label>
+                    @if(count($googleOptions['merchant']) > 0)
+                        <select name="merchant_account_id">
+                            <option value="">— nie używaj —</option>
+                            @foreach($googleOptions['merchant'] as $m)
+                                <option value="{{ $m['id'] }}" @selected($google->merchant_account_id === $m['id'])>{{ $m['name'] }} ({{ $m['id'] }})</option>
+                            @endforeach
+                        </select>
+                    @else
+                        <input type="text" name="merchant_account_id" value="{{ old('merchant_account_id', $google->merchant_account_id) }}" placeholder="np. 123456789">
+                    @endif
+                </div>
+                <div class="field">
+                    <label>7. Strona w Search Console</label>
+                    <select name="search_console_site">
+                        <option value="">— nie używaj —</option>
+                        @foreach($googleOptions['sites'] as $site)
+                            <option value="{{ $site }}" @selected($google->search_console_site === $site)>{{ $site }}</option>
+                        @endforeach
+                    </select>
+                    @if(count($googleOptions['sites']) === 0)
+                        <p class="muted" style="font-size:13px;margin:6px 0 0">Na tym koncie Google nie ma żadnej strony w Search Console. Dodaj nelhome.pl na
+                            <a href="https://search.google.com/search-console" target="_blank" rel="noopener">search.google.com/search-console</a> albo połącz konto, które ją ma.</p>
+                    @endif
+                </div>
+            </div>
+            <p class="muted" style="font-size:13px">Przy pierwszym zapisie aplikacja jednorazowo rejestruje się w Merchant Center (wymóg Google dla odczytu raportów; potrzebne uprawnienia administratora konta).</p>
+            <button class="btn secondary" type="submit">Zapisz wybór</button>
+        </form>
+    @endif
+</details>
+
 <details class="panel" id="ustawienia">
     <summary style="cursor:pointer"><strong>Ustawienia agenta</strong></summary>
     <form method="POST" action="{{ route('trends.settings') }}" style="margin-top:14px">
@@ -180,8 +288,9 @@
             <button class="btn secondary" type="submit">Zapisz ustawienia</button>
         </div>
     </form>
-    <form method="POST" action="{{ route('trends.testmail') }}" style="margin-top:12px">@csrf
+    <form method="POST" action="{{ route('trends.testmail') }}" style="margin-top:12px" class="row-actions">@csrf
         <button class="btn ghost" type="submit">Wyślij ostatni raport e-mailem teraz (test)</button>
+        <span class="muted" style="font-size:13px">Wysyłka poczty na serwerze: {{ $mailer }}{{ $mailFrom ? ', nadawca '.$mailFrom : '' }}</span>
     </form>
 </details>
 
