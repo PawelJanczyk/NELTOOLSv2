@@ -27,7 +27,7 @@ class TrendAnalyst
      * @param  array<string, int>  $categories  ścieżka => liczba produktów
      * @return array{summary: string, topics: array<int, array<string, mixed>>, cost_pln: float}
      */
-    public function analyse(array $trends, array $sales, array $categories, string $today): array
+    public function analyse(array $trends, array $sales, array $categories, string $today, array $bestSellers = [], array $queries = []): array
     {
         if (! $this->isConfigured()) {
             throw new RuntimeException('Brak klucza OpenAI — agent nie może przygotować raportu.');
@@ -39,6 +39,12 @@ class TrendAnalyst
             'sprzedaz_nelhome_14_dni_vs_poprzednie_14' => $sales,
             'kategorie_katalogu_dostawcy' => $categories,
         ];
+        if ($bestSellers !== []) {
+            $payload['bestsellery_google_zakupy_polska'] = $bestSellers;
+        }
+        if ($queries !== []) {
+            $payload['zapytania_google_prowadzace_do_nelhome'] = $queries;
+        }
 
         $res = Http::withToken((string) config('neltools.openai.api_key'))
             ->acceptJson()->timeout(120)
@@ -123,6 +129,11 @@ class TrendAnalyst
           vs wcześniej), recent_avg = poziom zainteresowania 0–100 (porównywalny tylko w przybliżeniu).
         - sprzedaz_nelhome: co sprzedaje się w naszym sklepie (recent = sztuki w ostatnich 14 dniach, before = 14 dni wcześniej).
         - kategorie_katalogu_dostawcy: ścieżka kategorii => liczba produktów.
+        - bestsellery_google_zakupy_polska (jeśli są): co NAJCZĘŚCIEJ KUPUJĄ Polacy w Google Zakupy w tym tygodniu
+          (pozycja w rankingu, poprzednia pozycja, popyt, zmiana popytu). To najmocniejszy sygnał „co się sprzedaje”.
+          Szukaj w nim typów produktów (nie marek), które pasują do kategorii dostawcy.
+        - zapytania_google_prowadzace_do_nelhome (jeśli są): czego ludzie szukali w Google, gdy pokazał im się nasz sklep
+          (impressions = wyświetlenia teraz, impressions_before = 28 dni wcześniej).
         - dzisiaj: data (uwzględnij sezon i nadchodzące okazje w Polsce w ciągu 2–6 tygodni).
 
         Zwróć JSON:
@@ -132,7 +143,7 @@ class TrendAnalyst
             {
               "nazwa": "konkretny typ produktu, np. 'Okrągły stolik kawowy' (nie ogólnik typu 'meble')",
               "kierunek": "rosnie" | "stabilny" | "sezonowy",
-              "podstawa": "dane" jeśli wynika z Google Trends lub sprzedaży, "opinia_ai" jeśli tylko z wiedzy o sezonie,
+              "podstawa": "dane" jeśli wynika z Google Trends, bestsellerów Google, zapytań lub sprzedaży, "opinia_ai" jeśli tylko z wiedzy o sezonie,
               "dlaczego": "1–2 zdania z liczbami z danych, jeśli są",
               "slowa": ["3–6 RDZENI słów po polsku do wyszukania w tytułach produktów, bez końcówek, np. 'stolik kaw', 'ratan', 'szafk nocn'"],
               "kategorie": ["1–3 ścieżki DOKŁADNIE z listy kategorie_katalogu_dostawcy"]

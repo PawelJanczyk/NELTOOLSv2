@@ -47,14 +47,20 @@ class TrendCatalogMatcher
         ];
     }
 
-    private function products(array $terms, array $categories): array
+    /** Produkty gotowe do importu: na stanie, z EAN, ceną i zdjęciami. */
+    private function readyQuery()
     {
-        $q = DropxlProduct::query()
+        return DropxlProduct::query()
             ->select(['sku', 'ean', 'title', 'category_path', 'stock', 'b2b_price', 'webshop_price', 'images', 'parcel_or_pallet'])
             ->where('stock', '>', 0)
             ->whereNotNull('ean')->where('ean', '!=', '')
             ->whereNotNull('b2b_price')
-            ->where('images', '!=', '[]')
+            ->where('images', '!=', '[]');
+    }
+
+    private function products(array $terms, array $categories): array
+    {
+        $q = $this->readyQuery()
             ->where(function ($w) use ($terms): void {
                 foreach ($terms as $t) {
                     // Wieloczłonowy rdzeń ("szafk nocn") = wszystkie słowa muszą wystąpić w tytule.
@@ -74,8 +80,14 @@ class TrendCatalogMatcher
             });
         }
 
+        return $this->decorate($q->limit(400)->get(), $terms, self::PER_TOPIC);
+    }
+
+    /** Pomija już zaimportowane, liczy cenę sprzedaży i trafność, zwraca najlepsze. */
+    private function decorate($rows, array $terms, int $limit): array
+    {
         $imported = DropxlImport::pluck('sku')->flip();
-        $rows = $q->limit(400)->get()->reject(fn ($p) => isset($imported[$p->sku]));
+        $rows = $rows->reject(fn ($p) => isset($imported[$p->sku]));
         if ($rows->isEmpty()) {
             return [];
         }
@@ -112,9 +124,36 @@ class TrendCatalogMatcher
                 ];
             })
             ->sortBy([['score', 'desc'], ['stock', 'desc']])
-            ->take(self::PER_TOPIC)
+            ->take($limit)
             ->values()
             ->all();
+    }
+
+    /**
+     * Produkty DropXL o tych samych kodach EAN (np. bestsellery z Google), gotowe do importu.
+     *
+     * @param  array<int, string>  $eans
+     * @return array<int, array<string, mixed>>
+     */
+    public function byEans(array $eans): array
+    {
+        $eans = array_values(array_unique(array_filter(array_map(fn ($e) => ltrim(preg_replace('/\D/', '', (string) $e), '0'), $eans))));
+        if ($eans === []) {
+            return [];
+        }
+        // EAN w feedzie i GTIN w Google mogą różnić się zerami wiodącymi — porównujemy bez nich.
+        $variants = [];
+        foreach ($eans as $e) {
+            $variants[] = $e;
+            $variants[] = '0'.$e;
+            $variants[] = '00'.$e;
+        }
+
+        return $this->decorate(
+            $this->readyQuery()->whereIn('ean', $variants)->limit(200)->get(),
+            [],
+            self::PER_TOPIC * 3
+        );
     }
 
     /** @return array<int, string> */

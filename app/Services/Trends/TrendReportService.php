@@ -23,6 +23,8 @@ class TrendReportService
         private readonly ShopifySalesSource $sales,
         private readonly TrendAnalyst $analyst,
         private readonly TrendCatalogMatcher $matcher,
+        private readonly MerchantBestSellersSource $merchant,
+        private readonly SearchConsoleSource $searchConsole,
     ) {}
 
     /** Czy teraz (czas polski) jest godzina raportu z ustawień. */
@@ -61,19 +63,43 @@ class TrendReportService
             $sales = $this->sales->fetch();
             $sources['sales'] = ['ok' => $sales['ok'], 'message' => $sales['message']];
 
-            // 3. AI
+            // 3. Google Merchant Center (bestsellery w Polsce) i Search Console
+            $log('Google Merchant Center…');
+            $best = $this->merchant->fetch();
+            $sources['merchant'] = ['ok' => $best['ok'], 'message' => $best['message']];
+            $log('Google Search Console…');
+            $queries = $this->searchConsole->fetch();
+            $sources['search_console'] = ['ok' => $queries['ok'], 'message' => $queries['message']];
+
+            // 4. AI
             $log('Analiza AI…');
             $categories = $this->matcher->categoryOutline();
             $result = $this->analyst->analyse($trendRows, $sales['items'], $categories,
-                now()->setTimezone(self::TZ)->locale('pl')->isoFormat('dddd, D MMMM YYYY'));
+                now()->setTimezone(self::TZ)->locale('pl')->isoFormat('dddd, D MMMM YYYY'),
+                self::bestForAi($best['items']), $queries['items']);
             $sources['ai'] = ['ok' => true, 'message' => 'Tematów: '.count($result['topics']).'.'];
 
-            // 4. Dopasowanie do katalogu
+            // 5. Dopasowanie do katalogu
             $log('Dopasowanie do katalogu DropXL…');
-            foreach ($result['topics'] as $i => $t) {
+            $position = 0;
+            $direct = $this->matcher->byEans(array_merge(...array_map(fn ($b) => $b['gtins'] ?? [], $best['items'] ?: [[]])));
+            if ($direct !== []) {
+                // Te same produkty (ten sam kod EAN) są w Google wśród bestsellerów w Polsce — najmocniejszy sygnał.
+                $report->topics()->create([
+                    'position' => $position++,
+                    'name' => 'Bestsellery Google Zakupy dostępne u dostawcy',
+                    'direction' => 'rosnie',
+                    'basis' => 'dane',
+                    'why' => 'Te produkty (ten sam kod EAN) są w tym tygodniu wśród najczęściej kupowanych w Google w Polsce.',
+                    'search_terms' => [],
+                    'categories' => [],
+                    'products' => $direct,
+                ]);
+            }
+            foreach ($result['topics'] as $t) {
                 $m = $this->matcher->match($t['search_terms'], $t['categories']);
                 $report->topics()->create(array_merge($t, [
-                    'position' => $i,
+                    'position' => $position++,
                     'categories' => $m['categories'],
                     'products' => $m['products'],
                 ]));
@@ -100,6 +126,15 @@ class TrendReportService
         }
 
         return $report->refresh();
+    }
+
+    /** Skrócona lista bestsellerów dla AI (bez kodów EAN, które tylko zajmują miejsce). */
+    public static function bestForAi(array $items): array
+    {
+        return array_map(fn ($b) => [
+            'pozycja' => $b['rank'], 'poprzednio' => $b['previous_rank'], 'nazwa' => $b['title'],
+            'kategoria' => $b['category'], 'popyt' => $b['demand'], 'zmiana_popytu' => $b['demand_change'],
+        ], array_slice($items, 0, 80));
     }
 
     public function mail(TrendReport $report, string $to): bool

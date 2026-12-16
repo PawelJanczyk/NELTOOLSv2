@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DropXlController;
+use App\Http\Controllers\GoogleController;
 use App\Http\Controllers\PriceApprovalController;
 use App\Http\Controllers\ProductHistoryController;
 use App\Http\Controllers\ReportController;
@@ -72,4 +73,11 @@ Route::middleware('admin')->group(function () {
     Route::post('/trendy/wybor', [TrendController::class, 'pick'])->name('trends.pick');
     Route::post('/trendy/ustawienia', [TrendController::class, 'saveSettings'])->name('trends.settings');
     Route::post('/trendy/test-email', [TrendController::class, 'testMail'])->name('trends.testmail');
+
+    // Połączenie z Google (Merchant Center + Search Console) — tylko odczyt
+    Route::post('/google/klient', [GoogleController::class, 'saveClient'])->name('google.client');
+    Route::post('/google/polacz', [GoogleController::class, 'connect'])->name('google.connect');
+    Route::get('/google/callback', [GoogleController::class, 'callback'])->name('google.callback');
+    Route::post('/google/wybor', [GoogleController::class, 'saveTargets'])->name('google.targets');
+    Route::post('/google/odlacz', [GoogleController::class, 'disconnect'])->name('google.disconnect');
 });
