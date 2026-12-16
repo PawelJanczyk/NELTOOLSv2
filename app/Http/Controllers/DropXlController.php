@@ -224,6 +224,7 @@ class DropXlController extends Controller
             'channels' => $import->channelNames(),
             'pickedTotal' => DropxlPick::count(),
             'pickedWaiting' => $import->pickedWaiting(),
+            'lastReport' => \App\Models\DropxlReport::latest('id')->first(['id', 'kind', 'state', 'finished_at', 'summary']),
             'skipReasons' => $this->skipReasons(),
             'offer' => app(\App\Services\DropXl\DropXlOfferSync::class)->status(),
             'offerEvery' => (int) (DropxlSetting::current()->offer_every_hours ?: 3),
@@ -384,6 +385,24 @@ class DropXlController extends Controller
         return redirect()->route('dropxl.import')->with('status', $import->publishesActive()
             ? 'Import ruszył. Produkty trafiają do Shopify jako aktywne, w kanałach sprzedaży jak Songmics.'
             : 'Import ruszył. Produkty trafiają do Shopify jako szkice, bez publikacji.');
+    }
+
+    public function reports(): View
+    {
+        return view('dropxl.reports', ['reports' => \App\Models\DropxlReport::select(['id', 'kind', 'state', 'started_at', 'finished_at', 'summary'])
+            ->latest('id')->paginate(30)]);
+    }
+
+    public function report(\App\Models\DropxlReport $report, Request $request): View
+    {
+        $items = collect($report->items ?? []);
+        $counts = $items->countBy('result')->all();
+        $filter = (string) $request->query('wynik', '');
+        if ($filter !== '') {
+            $items = $items->where('result', $filter);
+        }
+
+        return view('dropxl.report', ['report' => $report, 'items' => $items->values(), 'counts' => $counts, 'filter' => $filter]);
     }
 
     public function cancelImport(DropXlImportService $import): RedirectResponse

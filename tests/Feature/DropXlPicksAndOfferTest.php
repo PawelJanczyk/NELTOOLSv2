@@ -133,6 +133,10 @@ class DropXlPicksAndOfferTest extends TestCase
         @unlink($path);
 
         $this->assertSame(2, $st["activated"]);
+        $rep = \App\Models\DropxlReport::find($st['report_id']);
+        $this->assertSame('offer', $rep->kind);
+        $this->assertEqualsCanonicalizing(['1', '2', '2'], array_column($rep->items, 'sku')); // 1 aktywowany, 2 wrócił + aktywowany
+        $this->admin()->get('/dropxl/raporty/'.$rep->id)->assertOk()->assertSee('✓ aktywowany')->assertSee('wrócił do oferty');
         $this->assertSame(1, $st['back']);
         $activated = collect($this->sent)->filter(fn ($b) => str_contains($b['query'] ?? '', 'productUpdate') && ($b['variables']['input']['status'] ?? null) === 'ACTIVE');
         $this->assertSame(['gid://shopify/Product/1', 'gid://shopify/Product/2'], $activated->pluck('variables.input.id')->sort()->values()->all());

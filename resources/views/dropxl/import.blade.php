@@ -22,6 +22,20 @@
     </p>
 </div>
 
+@if($lastReport && ! $running)
+    @php($ls = $lastReport->summary ?? [])
+    <div class="panel" style="border-left:4px solid #2e9e5b">
+        <strong>Ostatnio: {{ \App\Models\DropxlReport::KINDS[$lastReport->kind] ?? $lastReport->kind }}</strong>
+        ({{ $lastReport->finished_at?->timezone('Europe/Warsaw')->format('d.m H:i') }}{{ $lastReport->state === 'cancelled' ? ', zatrzymany' : '' }}{{ $lastReport->state === 'failed' ? ', przerwany' : '' }}) —
+        @if($lastReport->kind === 'offer')
+            aktywowane {{ $ls['activated'] ?? 0 }}, zmiany stanów {{ $ls['stock_changed'] ?? 0 }}, cen {{ $ls['price_changed'] ?? 0 }}, błędy {{ $ls['errors'] ?? 0 }}
+        @else
+            {{ $lastReport->kind === 'activate' ? 'aktywowano' : 'dodano' }} {{ $ls['created'] ?? 0 }}, pominięto {{ $ls['skipped'] ?? 0 }}, błędy {{ $ls['failed'] ?? 0 }}
+        @endif
+        · <a href="{{ route('dropxl.report', $lastReport->id) }}"><strong>Zobacz raport →</strong></a>
+    </div>
+@endif
+
 @if($blocker)
     <div class="panel dxl-warn" style="background:rgba(255,80,80,.12);border:1px solid rgba(255,80,80,.5)"><strong>Import zablokowany:</strong> {{ $blocker }}</div>
 @endif

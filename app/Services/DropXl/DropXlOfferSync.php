@@ -67,6 +67,7 @@ class DropXlOfferSync
             return $this->runFile($path, $log);
         } catch (Throwable $e) {
             $this->saveStatus(['state' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 500), 'finished_at' => now()->format('d.m H:i')]);
+            $this->report('failed', ['error' => mb_substr($e->getMessage(), 0, 500)], []);
             throw $e;
         } finally {
             @unlink($path);
@@ -90,6 +91,11 @@ class DropXlOfferSync
             throw new RuntimeException("W pliku brakuje {$missing->count()} z {$imports->count()} naszych produktów — podejrzane, nic nie zmieniono.");
         }
 
+        $items = [];
+        $add = function (DropxlImport $imp, string $result, ?string $msg = null) use (&$items): void {
+            $items[] = ['sku' => $imp->sku, 'title' => mb_substr((string) $imp->title, 0, 200), 'result' => $result,
+                'message' => $msg ? mb_substr($msg, 0, 500) : null, 'product_id' => $imp->shopify_product_id];
+        };
         $settings = DropxlSetting::current();
         $autoActivate = $this->importer->publishesActive($settings);
         $overrides = $this->pricing->categoryOverrides();
@@ -106,6 +112,7 @@ class DropXlOfferSync
                         $this->shopify->setProductStatus($imp->shopify_product_id, 'DRAFT');
                         $imp->update(['missing_since' => now(), 'shopify_status' => 'draft', 'message' => 'Zniknął z oferty DropXL '.now()->format('d.m H:i').' — stan 0, szkic.']);
                         $st['to_draft']++;
+                        $add($imp, 'to_draft', 'Zniknął z oferty DropXL — stan 0, szkic.');
                     }
                 } else {
                     DropxlProduct::where('sku', $sku)->update(['stock' => $o['stock'], 'b2b_price' => $o['b2b'], 'webshop_price' => $o['webshop']]);
@@ -113,6 +120,7 @@ class DropXlOfferSync
                         $imp->missing_since = null;
                         $imp->message = 'Wrócił do oferty DropXL '.now()->format('d.m H:i').'.';
                         $st['back']++;
+                        $add($imp, 'back', 'Wrócił do oferty DropXL (stan '.$o['stock'].').');
                     }
                     if ($imp->last_stock !== $o['stock']) {
                         $this->setStock($imp, $o['stock']);
@@ -122,6 +130,7 @@ class DropXlOfferSync
                         $path = $imp->category_path ?? (string) DropxlProduct::where('sku', $sku)->value('category_path');
                         $q = $this->pricing->quote($o['b2b'], $o['webshop'], $settings, $this->pricing->markupForPath($path, $overrides));
                         if ($imp->price === null || abs($q['price'] - $imp->price) >= 0.01) {
+                            $add($imp, 'price', ($imp->price !== null ? number_format((float) $imp->price, 2, ',', ' ').' zł → ' : '').number_format($q['price'], 2, ',', ' ').' zł');
                             $this->shopify->updateVariantPrice($imp->shopify_product_id, $imp->shopify_variant_id, $q['price']);
                             $imp->price = $q['price'];
                             $imp->b2b_price = $o['b2b'];
@@ -133,6 +142,7 @@ class DropXlOfferSync
                         $imp->shopify_status = 'active';
                         $imp->message = $warning ?? 'Aktywny (stan '.$o['stock'].') '.now()->format('d.m H:i').'.';
                         $st['activated']++;
+                        $add($imp, $warning ? 'warn' : 'activated', $warning ?? 'Stan '.$o['stock'].' szt.');
                     }
                     $imp->synced_at = now();
                     $imp->save();
@@ -140,6 +150,7 @@ class DropXlOfferSync
             } catch (Throwable $e) {
                 $imp->update(['message' => 'Aktualizacja stanu/ceny nieudana: '.mb_substr($e->getMessage(), 0, 1000)]);
                 $st['errors']++;
+                $add($imp, 'failed', $e->getMessage());
             }
             $st['done']++;
             if ($st['done'] % 20 === 0) {
@@ -149,6 +160,7 @@ class DropXlOfferSync
 
         $st['state'] = 'completed';
         $st['finished_at'] = now()->format('d.m H:i');
+        $st['report_id'] = $this->report('completed', array_intersect_key($st, array_flip(['total', 'stock_changed', 'price_changed', 'to_draft', 'back', 'activated', 'errors', 'rows'])), $items);
         $this->saveStatus($st);
         $log && $log("Stany: {$st['stock_changed']}, ceny: {$st['price_changed']}, do szkicu: {$st['to_draft']}, aktywowane: {$st['activated']}, błędy: {$st['errors']}.");
 
@@ -209,6 +221,15 @@ class DropXlOfferSync
             return [$out, $rows];
         } finally {
             fclose($h);
+        }
+    }
+
+    private function report(string $state, array $summary, array $items): ?int
+    {
+        try {
+            return \App\Models\DropxlReport::record('offer', $state, null, $summary, $items)->id;
+        } catch (Throwable) {
+            return null;
         }
     }
 
