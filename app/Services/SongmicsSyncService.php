@@ -29,6 +29,15 @@ class SongmicsSyncService
     /** Ukryte oznaczenie dostawcy dla produktów z pliku Songmics (metapole nelhome.supplier). */
     public const SUPPLIER = 'songmics';
 
+    /** @var array<string, array<string, string>> EAN => [product_id => status] — do wykrywania duplikatów przy aktywacji */
+    private array $barcodeIndex = [];
+
+    /** @var array<string, true> EAN-y aktywowane w bieżącym przebiegu */
+    private array $activatedBarcodes = [];
+
+    /** @var array<string, true> produkty aktywowane w bieżącym przebiegu */
+    private array $activatedProducts = [];
+
     public function __construct(
         private readonly SongmicsCsvParser $parser,
         private readonly PriceCalculator $calculator,
@@ -115,6 +124,7 @@ class SongmicsSyncService
                 $log && $log("  strona {$page}, wariantów łącznie: {$total}");
             });
             $log && $log('Wariantów w Shopify: '.count($variants));
+            $this->buildActivationIndex($variants);
 
             // 3. Porównanie (z pominięciem obcych dostawców, np. vidaXL)
             $log && $log('Porównywanie…');
@@ -167,6 +177,11 @@ class SongmicsSyncService
                     .(($counters['supplier_mark_errors'] ?? 0) > 0 ? ' (błędy: '.$counters['supplier_mark_errors'].')' : ''));
             }
 
+            if (($counters['activated'] ?? 0) > 0 || ($counters['activate_skipped'] ?? 0) > 0) {
+                $log && $log(($dryRun ? 'Do włączenia' : 'Włączono do sprzedaży').' szkiców z towarem: '.($counters['activated'] ?? 0)
+                    .(($counters['activate_skipped'] ?? 0) > 0 ? ', pominięto (duplikat EAN / brak zdjęć): '.$counters['activate_skipped'] : ''));
+            }
+
             $log && $log($dryRun
                 ? 'DRY-RUN zakończony — żadne zmiany NIE zostały wysłane do Shopify.'
                 : 'Synchronizacja zakończona.');
@@ -201,6 +216,7 @@ class SongmicsSyncService
         $executed = false;
         $stockAfter = null;
         $priceAfter = null;
+        $activation = null;
 
         // Wyznaczenie akcji
         if ($status === 'existing') {
@@ -212,6 +228,9 @@ class SongmicsSyncService
             if ($settings->update_stock_existing && $stockDiffers) {
                 $action = 'update_stock';
             }
+
+            // Szkic, który znów ma towar → wraca do sprzedaży (patrz activationDecision).
+            $activation = $this->activationDecision($settings, $variant, $item);
 
             // NOWA LOGIKA CEN (ochrona marży):
             // - każda zmiana ceny wchodzi AUTOMATYCZNIE (rosnąca chroni przed sprzedażą pod kosztem),
@@ -324,6 +343,11 @@ class SongmicsSyncService
                     $priceAfter = $shopPrice;
                     $executed = true;
                 }
+                if ($activation === 'activate') {
+                    // Najpierw stan i cena (wyżej), dopiero potem włączenie — żeby nie pokazać starego stanu.
+                    $this->activateProduct($settings, $variant['product_id']);
+                    $executed = true;
+                }
                 if (in_array($action, ['create_draft', 'create_active'], true)) {
                     $created = $this->createSingleProduct($item, $settings, $shopPrice, $counters);
                     $item['shopify_variant'] = [
@@ -351,6 +375,15 @@ class SongmicsSyncService
                 $counters['created']++;
             }
         }
+        if ($activation !== null) {
+            if ($activation === 'activate') {
+                $counters['activated'] = ($counters['activated'] ?? 0) + 1;
+            } else {
+                $counters['activate_skipped'] = ($counters['activate_skipped'] ?? 0) + 1;
+            }
+            $action = $action === 'none' ? $activation : $action.'+'.$activation;
+        }
+
         SyncProduct::create([
             'sync_run_id' => $run->id,
             'sku' => $item['sku'],
@@ -535,6 +568,82 @@ class SongmicsSyncService
         $name = trim((string) end($segments));
 
         return $name !== '' ? $name : 'Pozostałe';
+    }
+
+    /**
+     * Indeks EAN → produkty, żeby nie włączyć duplikatu (ten sam towar pod innym SKU).
+     *
+     * @param array<int, array<string, mixed>> $variants
+     */
+    private function buildActivationIndex(array $variants): void
+    {
+        $this->barcodeIndex = [];
+        $this->activatedBarcodes = [];
+        $this->activatedProducts = [];
+        foreach ($variants as $v) {
+            $barcode = $v['barcode'] ?? null;
+            if ($barcode !== null && $barcode !== '' && ($v['product_id'] ?? null) !== null) {
+                $this->barcodeIndex[$barcode][$v['product_id']] = strtoupper((string) ($v['status'] ?? ''));
+            }
+        }
+    }
+
+    /**
+     * Czy szkic Songmics włączyć do sprzedaży?
+     * Zwraca null (nie dotyczy), 'activate' albo 'activate_skipped_*' (powód pominięcia).
+     *
+     * Reguła (ustalenie 16.12.2026): produkt w wersji roboczej, który ma w pliku Songmics
+     * więcej sztuk niż próg (domyślnie > 3), staje się aktywny i trafia na kanały sprzedaży.
+     * Zarchiwizowane i aktywne nie są ruszane.
+     */
+    private function activationDecision(SyncSetting $settings, ?array $variant, array $item): ?string
+    {
+        if (! ($settings->auto_activate_drafts ?? false) || $variant === null) {
+            return null;
+        }
+        if (strtoupper((string) ($variant['status'] ?? '')) !== 'DRAFT') {
+            return null;
+        }
+        $productId = $variant['product_id'] ?? null;
+        if ($productId === null || isset($this->activatedProducts[$productId])) {
+            return null;
+        }
+        $threshold = (int) ($settings->auto_activate_above ?? 3);
+        if ((int) ($item['stock'] ?? 0) <= $threshold) {
+            return null;
+        }
+        if (($variant['has_image'] ?? null) === false) {
+            return 'activate_skipped_no_image';
+        }
+
+        $barcode = $variant['barcode'] ?? null;
+        if ($barcode !== null && $barcode !== '') {
+            if (isset($this->activatedBarcodes[$barcode])) {
+                return 'activate_skipped_duplicate';
+            }
+            foreach ($this->barcodeIndex[$barcode] ?? [] as $otherId => $otherStatus) {
+                if ($otherId !== $productId && $otherStatus === 'ACTIVE') {
+                    return 'activate_skipped_duplicate';
+                }
+            }
+            $this->activatedBarcodes[$barcode] = true;
+        }
+        $this->activatedProducts[$productId] = true;
+
+        return 'activate';
+    }
+
+    /** Ustawia produkt jako ACTIVE i publikuje w kanałach sprzedaży z ustawień (puste = wszystkie). */
+    private function activateProduct(SyncSetting $settings, string $productId): void
+    {
+        $this->shopify->setProductStatus($productId, 'ACTIVE');
+
+        $channelNames = array_filter(array_map('trim', explode(',', (string) ($settings->sales_channels ?? ''))));
+        $publicationIds = $this->shopify->resolvePublicationIds($channelNames);
+        if ($publicationIds === []) {
+            throw new RuntimeException('Produkt włączony, ale nie znaleziono kanałów sprzedaży (uprawnienie read_publications?) — nieopublikowany.');
+        }
+        $this->shopify->publishProduct($productId, $publicationIds);
     }
 
     private function processMissingProduct(SyncRun $run, SyncSetting $settings, array $variant, bool $dryRun, array &$counters): void

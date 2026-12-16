@@ -64,7 +64,7 @@ class ShopifyClient
               inventoryQuantity
               title
               inventoryItem { id }
-              product { id title status handle vendor tags supplier: metafield(namespace: "nelhome", key: "supplier") { value } }
+              product { id title status handle vendor tags featuredMedia { id } supplier: metafield(namespace: "nelhome", key: "supplier") { value } }
             }
           }
         }
@@ -98,6 +98,8 @@ class ShopifyClient
                     'handle' => $node['product']['handle'] ?? '',
                     'vendor' => $node['product']['vendor'] ?? '',
                     'tags' => $node['product']['tags'] ?? [],
+                    // null = pole nieobecne w odpowiedzi (nie wiadomo), false = brak zdjęć
+                    'has_image' => array_key_exists('featuredMedia', $node['product']) ? $node['product']['featuredMedia'] !== null : null,
                     // Ukryte oznaczenie dostawcy (metapole nelhome.supplier), np. "songmics".
                     'supplier' => self::normalizeSupplier($node['product']['supplier']['value'] ?? null),
                 ];

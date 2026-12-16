@@ -185,6 +185,12 @@
             <label class="toggle"><input type="checkbox" name="draft_missing_products" value="1" @checked(old('draft_missing_products', $settings->draft_missing_products ?? true))> Sieroty (znikłe z pliku) ustawiaj jako wersja robocza (draft)</label>
             <p class="muted" style="font-size:13px;margin:6px 0 0">Gdy włączone, produkty których nie ma już w pliku dostają stan 0 i są chowane ze sklepu (draft). Wykluczeni dostawcy (vidaXL, www.NELHOME.pl) są pomijani.</p>
         </div>
+        <div class="field">
+            <label class="toggle"><input type="checkbox" name="auto_activate_drafts" value="1" @checked(old('auto_activate_drafts', $settings->auto_activate_drafts ?? true))> Szkice z towarem włączaj automatycznie do sprzedaży</label>
+            <label style="margin-top:8px">…gdy stan w pliku jest większy niż (szt.)</label>
+            <input type="number" name="auto_activate_above" min="0" value="{{ old('auto_activate_above', $settings->auto_activate_above ?? 3) }}" style="max-width:120px">
+            <p class="muted" style="font-size:13px;margin:6px 0 0">Przy każdej synchronizacji szkic Songmics, który ma w pliku więcej sztuk niż ten próg, staje się aktywny i trafia na kanały sprzedaży z pola wyżej. Pomijane są produkty bez zdjęć oraz możliwe duplikaty (ten sam kod EAN co inny produkt). Produkty zarchiwizowane nie są ruszane.</p>
+        </div>
     </div>
 
     <div class="panel">
