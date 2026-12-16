@@ -384,6 +384,7 @@ class DropXlCatalogService
             'description_html' => $row['description_html'],
             'properties_html' => $row['properties_html'],
             'link' => $row['link'],
+            'gpsr_url' => $row['gpsr_url'] ?? null,
             'catalog_run_id' => $runId,
             'created_at' => $now,
             'updated_at' => $now,

@@ -6,6 +6,31 @@
 <p class="sub">Tak wyglądają dane z DropXL dla wybranych kategorii, zanim cokolwiek trafi do Shopify. Po 10 na stronę.
     <a href="{{ route('dropxl.index') }}">← kategorie</a> · <a href="{{ route('dropxl.prices') }}">ceny i filtry</a></p>
 
+@if($products->total() > 0)
+    @if($brandLeaks === 0)
+        <p class="muted" style="margin:0 0 12px">✓ Kontrola: żaden pobrany produkt nie zawiera nazwy hurtowni (tytuły, opisy, parametry, marka). Usuwamy ją automatycznie przy pobieraniu.</p>
+    @else
+        <p class="dxl-warn" style="margin:0 0 12px;background:rgba(255,80,80,.12);border:1px solid rgba(255,80,80,.5);border-radius:8px;padding:10px 12px">
+            Uwaga: {{ $brandLeaks }} produktów nadal zawiera nazwę hurtowni — kliknij „Synchronizuj”, aby pobrać je ponownie z czyszczeniem. Takie produkty nie zostaną wysłane do Shopify.</p>
+    @endif
+@endif
+
+<details class="panel" @if(! $settings->gpsr_manufacturer) open @endif>
+    <summary style="cursor:pointer"><strong>Informacje o bezpieczeństwie (GPSR)</strong>
+        <span class="muted">— {{ $settings->gpsr_manufacturer ? 'dane producenta ustawione' : 'wpisz dane producenta' }}</span></summary>
+    <p class="muted" style="margin-top:10px">Prawo UE (GPSR) wymaga przy produkcie nazwy i adresu producenta oraz informacji o bezpieczeństwie.
+        Dodajemy je skromnie, małą szarą czcionką na samym dole opisu w Shopify (podgląd przy każdym produkcie poniżej).
+        Dane producenta znajdziesz w karcie bezpieczeństwa (link „Karta bezpieczeństwa” przy produkcie).</p>
+    <form method="POST" action="{{ route('dropxl.gpsr') }}">
+        @csrf
+        <div class="field">
+            <label>Producent: nazwa, adres, e-mail</label>
+            <textarea name="gpsr_manufacturer" rows="3" style="width:100%">{{ $settings->gpsr_manufacturer }}</textarea>
+        </div>
+        <button type="submit" class="btn secondary">Zapisz</button>
+    </form>
+</details>
+
 <form method="GET" class="row-actions" style="margin-bottom:14px">
     <select name="kategoria" onchange="this.form.submit()">
         <option value="">Wszystkie wybrane kategorie ({{ number_format($products->total(), 0, ',', ' ') }})</option>
@@ -50,6 +75,7 @@
                     {{-- Treść z pliku hurtowni: wyświetlana bez skryptów i stylów --}}
                     <div class="rte" style="margin-top:8px">{!! strip_tags((string) $p->description_html, '<p><br><ul><ol><li><strong><b><em><i><h2><h3><h4><table><tr><td><th>') !!}</div>
                     <div class="rte" style="margin-top:8px">{!! strip_tags((string) $p->properties_html, '<p><br><ul><ol><li><strong><b><em><i>') !!}</div>
+                    <div style="border-top:1px dashed var(--border);margin-top:8px">{!! $gpsr->footerHtml($p, $settings) ?: '<p class="muted" style="font-size:12px">Brak danych GPSR dla tego produktu.</p>' !!}</div>
                 </details>
             </div>
         </div>

@@ -204,6 +204,14 @@ class DropXlController extends Controller
         return redirect()->route('dropxl.index')->with('status', 'Zapisano źródło danych DropXL.');
     }
 
+    public function saveGpsr(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['gpsr_manufacturer' => ['nullable', 'string', 'max:1000']]);
+        DropxlSetting::current()->update(['gpsr_manufacturer' => trim((string) ($data['gpsr_manufacturer'] ?? '')) ?: null]);
+
+        return redirect()->route('dropxl.products')->with('status', 'Zapisano dane producenta do sekcji GPSR.');
+    }
+
     /** Podgląd pobranych produktów — pełne dane (zdjęcia, opis, parametry), po 10 na stronę. */
     public function products(Request $request): View
     {
@@ -218,7 +226,14 @@ class DropXlController extends Controller
             'categories' => DropxlCategory::where('selected', true)->orderBy('path')->pluck('path'),
             'category' => $category,
             'settings' => DropxlSetting::current(),
+            'gpsr' => app(\App\Services\DropXl\DropXlGpsr::class),
             'overrides' => app(DropXlPricing::class)->categoryOverrides(),
+            // Kontrola: ile zapisanych produktów nadal zawiera nazwę hurtowni (powinno być 0).
+            'brandLeaks' => DropxlProduct::where(function ($q): void {
+                foreach (['title', 'description_html', 'properties_html', 'brand', 'color', 'size'] as $col) {
+                    $q->orWhere($col, 'like', '%vida%xl%')->orWhere($col, 'like', '%vdxl%');
+                }
+            })->count(),
         ]);
     }
 }
