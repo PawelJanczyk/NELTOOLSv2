@@ -10,6 +10,7 @@ use App\Services\DropXl\DropXlCatalogService;
 use App\Services\DropXl\DropXlPricing;
 use App\Services\PriceCalculator;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -46,6 +47,9 @@ class DropXlController extends Controller
             'roots' => $children[''] ?? collect(),
             'children' => $children,
             'lastRun' => DropxlCatalogRun::latest('id')->first(),
+            'progress' => $catalog->progress(DropxlCatalogRun::latest('id')->first()),
+            'schedulerLastSeen' => $catalog->schedulerLastSeen(),
+            'schedulerOk' => $catalog->schedulerWorks(),
             'lastDone' => DropxlCatalogRun::where('status', 'completed')->latest('id')->first(),
             'configured' => (bool) $settings->feedUrl(),
             'feedUrlMasked' => DropxlSetting::mask($settings->feedUrl()),
@@ -153,9 +157,27 @@ class DropXlController extends Controller
         if (! $catalog->isConfigured()) {
             return redirect()->route('dropxl.index')->withErrors(['dropxl' => 'Najpierw wpisz link do pliku DropXL w sekcji „Źródło danych”.']);
         }
-        $catalog->requestSync();
+        $run = $catalog->requestSync();
+        $started = $run->status === 'queued' && $catalog->launchInBackground();
 
-        return redirect()->route('dropxl.index')->with('status', 'Synchronizacja zlecona. Ruszy w ciągu minuty i potrwa kilka minut — ta strona odświeża się sama.');
+        return redirect()->route('dropxl.index')->with('status', $started
+            ? 'Synchronizacja uruchomiona. Postęp widać poniżej (cały plik ma ok. 430 tys. produktów, trwa to kilkanaście minut).'
+            : 'Synchronizacja zlecona — ruszy, gdy podejmie ją harmonogram serwera. Postęp widać poniżej.');
+    }
+
+    /** Postęp synchronizacji (JSON) — odpytywany przez panel co 3 sekundy. */
+    public function status(DropXlCatalogService $catalog): JsonResponse
+    {
+        $catalog->failStaleRuns();
+
+        return response()->json($catalog->progress(DropxlCatalogRun::latest('id')->first()));
+    }
+
+    public function cancel(DropXlCatalogService $catalog): RedirectResponse
+    {
+        $n = $catalog->cancel();
+
+        return redirect()->route('dropxl.index')->with('status', $n ? 'Synchronizacja anulowana.' : 'Nic nie było w toku.');
     }
 
     public function saveSources(Request $request): RedirectResponse

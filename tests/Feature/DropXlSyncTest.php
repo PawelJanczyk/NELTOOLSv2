@@ -60,7 +60,7 @@ class DropXlSyncTest extends TestCase
         $this->admin()->post('/dropxl/synchronizuj')->assertRedirect('/dropxl');
         $this->admin()->post('/dropxl/synchronizuj'); // drugi klik nie dubluje
         $this->assertSame(1, DropxlCatalogRun::where('status', 'queued')->count());
-        $this->admin()->get('/dropxl')->assertSee('Zlecona');
+        $this->admin()->get('/dropxl')->assertSee('Czeka na uruchomienie');
 
         $this->artisan('dropxl:catalog --queued')->assertSuccessful();
 
@@ -95,11 +95,56 @@ class DropXlSyncTest extends TestCase
     public function test_stale_running_run_is_marked_failed_and_new_sync_can_start(): void
     {
         DropxlSetting::current()->update(['feed_url' => self::URL]);
-        DropxlCatalogRun::create(['status' => 'running', 'started_at' => now()->subHours(5)]);
+        $old = DropxlCatalogRun::create(['status' => 'running', 'started_at' => now()->subHours(5)]);
+        DB::table('dropxl_catalog_runs')->where('id', $old->id)->update(['updated_at' => now()->subMinutes(30)]);
 
         $run = app(DropXlCatalogService::class)->requestSync();
 
         $this->assertSame('queued', $run->status);
         $this->assertSame(1, DropxlCatalogRun::where('status', 'failed')->count());
+    }
+
+    public function test_running_run_with_recent_progress_is_not_marked_stale(): void
+    {
+        DropxlCatalogRun::create(['status' => 'running', 'started_at' => now()->subHours(1)]);
+        app(DropXlCatalogService::class)->failStaleRuns();
+        $this->assertSame(1, DropxlCatalogRun::where('status', 'running')->count());
+    }
+
+    public function test_status_endpoint_reports_progress(): void
+    {
+        DropxlCatalogRun::create(['status' => 'completed', 'rows_total' => 1000, 'started_at' => now()->subDay()]);
+        DropxlCatalogRun::create(['status' => 'running', 'stage' => 'czytanie', 'rows_total' => 500, 'rows_expected' => 1000,
+            'products_stored' => 42, 'started_at' => now()->subMinutes(3)]);
+
+        $this->admin()->getJson('/dropxl/postep')->assertOk()
+            ->assertJson(['status' => 'running', 'stage' => 'czytanie', 'rows' => 500, 'stored' => 42, 'percent' => 56]);
+    }
+
+    public function test_cancel_stops_queued_run_and_queued_command_skips_it(): void
+    {
+        DropxlSetting::current()->update(['feed_url' => self::URL]);
+        Http::fake();
+        app(DropXlCatalogService::class)->requestSync();
+
+        $this->admin()->post('/dropxl/anuluj')->assertRedirect('/dropxl');
+        $this->assertSame('cancelled', DropxlCatalogRun::first()->status);
+
+        $this->artisan('dropxl:catalog --queued')->assertSuccessful();
+        Http::assertNothingSent();
+        $this->admin()->get('/dropxl')->assertOk()->assertSee('anulowana');
+    }
+
+    public function test_panel_warns_when_scheduler_is_not_running(): void
+    {
+        $this->admin()->get('/dropxl')->assertOk()->assertSee('Harmonogram serwera nie działa');
+
+        \Illuminate\Support\Facades\Cache::forever(DropXlCatalogService::SCHEDULER_KEY, now()->timestamp);
+        $this->admin()->get('/dropxl')->assertOk()->assertDontSee('Harmonogram serwera nie działa');
+    }
+
+    public function test_tabs_link_to_downloaded_products(): void
+    {
+        $this->admin()->get('/dropxl')->assertOk()->assertSee('2. Pobrane produkty')->assertSee('/dropxl/produkty', false);
     }
 }

@@ -38,5 +38,8 @@ return [
         'offer_url' => env('DROPXL_OFFER_URL'),   // stany i ceny: vidaXL_pl_dropshipping_offer.csv (co godzinę)
         'download_timeout' => (int) env('DROPXL_DOWNLOAD_TIMEOUT', 900),
         'catalog_time' => env('DROPXL_CATALOG_TIME', '04:30'), // codzienne odświeżenie katalogu
+        // Przycisk „Synchronizuj” uruchamia proces w tle od razu (nie czeka na harmonogram).
+        'background_launch' => (bool) env('DROPXL_BACKGROUND_LAUNCH', true),
+        'php_binary' => env('DROPXL_PHP_BINARY'), // puste = wykryj automatycznie (php CLI)
     ],
 ];
