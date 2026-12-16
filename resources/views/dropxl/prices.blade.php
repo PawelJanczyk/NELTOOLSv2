@@ -3,8 +3,14 @@
 @section('content')
 <h1>DropXL — ceny i filtry</h1>
 @include('dropxl._tabs')
-<p class="sub">Ustal, za ile sprzedajemy i które produkty bierzemy. Ten ekran niczego nie zmienia w Shopify.
+<p class="sub">Ustal, za ile sprzedajemy i które produkty bierzemy. Po zapisaniu nowe ceny trafiają do Shopify — do wszystkich
+    zaimportowanych produktów — przy najbliższej aktualizacji stanów i cen (co kilka godzin) albo od razu przyciskiem obok.
     <a href="{{ route('dropxl.index') }}">← wybór kategorii</a></p>
+<form method="POST" action="{{ route('dropxl.offer') }}" style="margin:-6px 0 12px">
+    @csrf
+    <button type="submit" class="btn secondary">Przelicz ceny w Shopify teraz</button>
+    <span class="muted">Kolejność: cena ustawiona dla produktu → narzut kategorii → ustawienie ogólne.</span>
+</form>
 
 <form method="POST" action="{{ route('dropxl.prices.save') }}" id="dxl-form">
 @csrf

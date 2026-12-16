@@ -69,7 +69,8 @@
     @csrf
     <div class="dxl-grid">
     @forelse($products as $p)
-        @php($q = $p->b2b_price ? app(\App\Services\DropXl\DropXlPricing::class)->quote($p->b2b_price, $p->webshop_price, $settings, app(\App\Services\DropXl\DropXlPricing::class)->markupForPath($p->category_path, $overrides)) : null)
+        @php($q = $p->b2b_price ? app(\App\Services\DropXl\DropXlPricing::class)->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $settings, $overrides) : null)
+        @php($rule = $rules[$p->sku] ?? null)
         @php($imp = $importedOnPage[$p->sku] ?? null)
         <label class="dxl-card {{ isset($pickedOnPage[$p->sku]) ? 'on' : '' }}">
             <input type="hidden" name="visible[]" value="{{ $p->sku }}">
@@ -78,11 +79,21 @@
             @if($p->images)<img src="{{ $p->images[0] }}" alt="" loading="lazy">@endif
             <div class="t">{{ $p->title }}</div>
             <div class="m">
-                @if($q)<strong>{{ number_format($q['price'], 2, ',', ' ') }} zł</strong> <span class="muted">· zarobek {{ number_format($q['profit_net'], 0, ',', ' ') }} zł</span>@endif
+                @if($q)<strong class="pr-{{ $p->sku }}" style="color:{{ $p->webshop_price !== null && $q['price'] < $p->webshop_price ? 'var(--green)' : 'var(--red, #e5484d)' }}">{{ number_format($q['price'], 2, ',', ' ') }} zł</strong>
+                    <span class="muted">· zarobek <span class="pf-{{ $p->sku }}">{{ number_format($q['profit_net'], 0, ',', ' ') }}</span> zł</span>
+                    @if($q['rule'])<span class="badge" title="cena ustawiona dla tego produktu">własna</span>@endif
+                @endif
             </div>
             <div class="muted s">stan {{ $p->stock }} · {{ $p->parcel_or_pallet === 'pallet' ? 'paleta' : 'paczka' }}{{ $p->weight ? ' · '.number_format($p->weight, 1, ',', ' ').' kg' : '' }}</div>
             <details onclick="event.stopPropagation()">
                 <summary class="muted s">szczegóły</summary>
+                <div class="dxl-own s" onclick="event.preventDefault()">
+                    <strong>Cena tego produktu</strong> (puste = jak kategoria / ogólne)<br>
+                    narzut % <input type="number" step="0.1" class="own-m" value="{{ $rule['markup'] ?? '' }}" style="width:70px">
+                    albo stała cena zł <input type="number" step="0.01" class="own-f" value="{{ $rule['fixed'] ?? '' }}" style="width:90px">
+                    <button type="button" class="btn secondary" onclick="dxlOwnPrice(this, @json($p->sku))">Zapisz cenę</button>
+                    <span class="own-msg muted"></span>
+                </div>
                 <div class="muted s">SKU {{ $p->sku }} · EAN {{ $p->ean ?? '—' }}<br>{{ $p->category_path }}<br>vidaxl.pl: {{ $p->webshop_price !== null ? number_format($p->webshop_price, 2, ',', ' ').' zł' : '—' }} · B2B netto {{ number_format((float) $p->b2b_price, 2, ',', ' ') }} zł</div>
                 <div class="rte s" style="margin-top:6px">{!! strip_tags((string) $p->description_html, '<p><br><ul><ol><li><strong><b><em><i>') !!}</div>
                 <div class="rte s">{!! strip_tags((string) $p->properties_html, '<p><br><ul><ol><li><strong><b><em><i>') !!}</div>
@@ -102,6 +113,20 @@
 <div id="dxl-saved" class="dxl-saved" hidden></div>
 <script>
 // Każde kliknięcie w checkbox zapisuje się od razu — nic nie ginie przy przejściu na inną stronę.
+function dxlOwnPrice(btn, sku) {
+    const box = btn.closest('.dxl-own');
+    const msg = box.querySelector('.own-msg');
+    msg.textContent = 'zapisuję…';
+    fetch(@json(route('dropxl.price.rule')), {
+        method: 'POST',
+        headers: {'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content, 'Accept': 'application/json', 'Content-Type': 'application/json'},
+        body: JSON.stringify({sku: sku, markup_percent: box.querySelector('.own-m').value, fixed_price: box.querySelector('.own-f').value}),
+    }).then((r) => r.ok ? r.json() : Promise.reject()).then((d) => {
+        document.querySelectorAll('.pr-' + CSS.escape(sku)).forEach((e) => { e.textContent = d.price_text; e.style.color = d.cheaper ? 'var(--green)' : 'var(--red, #e5484d)'; });
+        document.querySelectorAll('.pf-' + CSS.escape(sku)).forEach((e) => { e.textContent = d.profit_text; });
+        msg.textContent = '✓ zapisano' + (d.imported ? ' — w Shopify zmieni się przy najbliższym przeliczeniu' : '');
+    }).catch(() => { msg.textContent = '⚠ nie zapisano (sprawdź liczby)'; });
+}
 function dxlPick(cb) {
     const card = cb.closest('.dxl-card');
     card.classList.toggle('on', cb.checked);
@@ -122,6 +147,7 @@ function dxlPick(cb) {
 </script>
 
 <style>
+    .dxl-own { margin:6px 0; padding:6px; border:1px dashed var(--border); border-radius:6px; cursor:default; }
     .dxl-saved { position:fixed; bottom:16px; right:16px; background:#2e9e5b; color:#fff; padding:10px 14px; border-radius:8px; font-weight:600; z-index:50; }
     .dxl-filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
     .dxl-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px; }

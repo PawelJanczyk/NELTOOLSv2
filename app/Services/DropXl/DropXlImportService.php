@@ -356,7 +356,7 @@ class DropXlImportService
         $out = [];
         foreach ($rows as $p) {
             $q = $p->b2b_price > 0
-                ? $this->pricing->quote($p->b2b_price, $p->webshop_price, $settings, $this->pricing->markupForPath($p->category_path, $overrides))
+                ? $this->pricing->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $settings, $overrides)
                 : ['price' => 0.0, 'profit_net' => 0.0];
             $out[] = ['id' => $p->id, 'sku' => $p->sku, 'title' => $p->title, 'category_path' => $p->category_path, 'stock' => $p->stock,
                 'b2b_price' => $p->b2b_price, 'webshop_price' => $p->webshop_price, 'image' => $p->images[0] ?? null] + $q;
@@ -523,7 +523,7 @@ class DropXlImportService
                     $st['skipped']++;
                     $this->pushRecent($st, $p->sku, $p->title, 'skipped', 'Już jest w sklepie — bez duplikatu.', $existing['product_id']);
                 } else {
-                    $quote = $this->pricing->quote($p->b2b_price, $p->webshop_price, $settings, $this->pricing->markupForPath($p->category_path, $overrides));
+                    $quote = $this->pricing->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $settings, $overrides);
                     $created = $this->shopify->createProduct($this->payload($p, $settings, $quote['price'], $active));
                     $warning = $active ? $this->publish($created['product_id']) : null;
                     DropxlImport::updateOrCreate(['sku' => $p->sku], $record + [

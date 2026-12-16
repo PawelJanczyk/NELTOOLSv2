@@ -53,6 +53,47 @@ class DropXlPricing
         ];
     }
 
+    /** @var array<string, array{markup: ?float, fixed: ?float}>|null */
+    private ?array $productRules = null;
+
+    /** Reguły cen pojedynczych produktów (SKU => narzut / stała cena). */
+    public function productRules(bool $fresh = false): array
+    {
+        if ($this->productRules === null || $fresh) {
+            $this->productRules = [];
+            foreach (\App\Models\DropxlPriceRule::all() as $r) {
+                $this->productRules[$r->sku] = ['markup' => $r->markup_percent, 'fixed' => $r->fixed_price];
+            }
+        }
+
+        return $this->productRules;
+    }
+
+    /**
+     * Cena produktu z pierwszeństwem: stała cena produktu > narzut produktu > narzut kategorii > ustawienie ogólne.
+     */
+    public function quoteFor(string $sku, ?string $categoryPath, float $b2bNet, ?float $webshopPrice, DropxlSetting $s, array $overrides): array
+    {
+        $rule = $this->productRules()[$sku] ?? null;
+        if ($rule !== null && $rule['fixed'] !== null && $rule['fixed'] > 0) {
+            $vat = 1 + $s->vat_percent / 100;
+            $price = round($rule['fixed'], 2);
+            $profit = $price / $vat - $b2bNet;
+
+            return ['cost_gross' => round($b2bNet * $vat, 2), 'price' => $price, 'profit_net' => round($profit, 2),
+                'margin_percent' => $price > 0 ? round($profit / ($price / $vat) * 100, 1) : 0.0, 'markup_used' => null, 'rule' => 'fixed'];
+        }
+        if ($rule !== null && $rule['markup'] !== null) {
+            // własny narzut produktu zawsze liczony od ceny zakupu (niezależnie od trybu ogólnego)
+            $markupOnly = clone $s;
+            $markupOnly->price_mode = 'markup_b2b';
+
+            return $this->quote($b2bNet, $webshopPrice, $markupOnly, $rule['markup']) + ['rule' => 'markup'];
+        }
+
+        return $this->quote($b2bNet, $webshopPrice, $s, $this->markupForPath((string) $categoryPath, $overrides)) + ['rule' => null];
+    }
+
     /**
      * Narzut dla ścieżki kategorii: najbardziej szczegółowa wybrana kategoria-przodek z ustawionym narzutem.
      *
@@ -75,7 +116,8 @@ class DropXlPricing
     /** @return array<string, float> */
     public function categoryOverrides(): array
     {
-        return DropxlCategory::where('selected', true)->whereNotNull('markup_percent')
+        // także kategorie odznaczone — ich narzut dalej obowiązuje już zaimportowane produkty
+        return DropxlCategory::whereNotNull('markup_percent')
             ->pluck('markup_percent', 'path')->map(fn ($v) => (float) $v)->all();
     }
 
@@ -115,7 +157,7 @@ class DropXlPricing
                         $excluded['no_price']++;
                         continue;
                     }
-                    $q = $this->quote($p->b2b_price, $p->webshop_price, $s, $this->markupForPath($p->category_path, $overrides));
+                    $q = $this->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $s, $overrides);
                     if (($s->min_price !== null && $q['price'] < $s->min_price) || ($s->max_price !== null && $q['price'] > $s->max_price)) {
                         $excluded['price_range']++;
                         continue;
