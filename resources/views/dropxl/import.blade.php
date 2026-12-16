@@ -6,10 +6,20 @@
 <p class="sub">Produkty trafiają do Shopify partiami, po filtrach z zakładki „Ceny i filtry”, po kolei z każdej kategorii.</p>
 
 <div class="panel" style="border-left:4px solid var(--accent)">
-    <strong>Bezpiecznie dla Google Merchant:</strong> produkty trafiają do Shopify jako <strong>szkice</strong>
-    i <strong>nie są publikowane w żadnym kanale</strong> (sklep, Google &amp; YouTube, Facebook). Google ich nie widzi,
-    dopóki sam ich nie aktywujesz i nie dodasz do kanału Google. Duplikaty (to samo SKU lub EAN już w sklepie) są pomijane,
-    a produkty bez EAN, bez zdjęć albo z nazwą hurtowni w treści — odrzucane.
+    <form method="POST" action="{{ route('dropxl.import.newstatus') }}" style="margin:0">
+        @csrf
+        <strong>Nowe produkty w Shopify:</strong><br>
+        <label><input type="radio" name="new_status" value="active" @checked($newStatus === 'active') onchange="this.form.submit()">
+            od razu <strong>aktywne</strong> i opublikowane w tych samych kanałach co Songmics
+            ({{ $channels ? implode(', ', $channels) : 'wszystkie kanały' }})</label><br>
+        <label><input type="radio" name="new_status" value="draft" @checked($newStatus === 'draft') onchange="this.form.submit()">
+            jako <strong>szkice</strong>, bez publikacji (aktywujesz później sam)</label>
+    </form>
+    <p class="muted" style="margin:8px 0 0">Duplikaty (to samo SKU lub EAN już w sklepie) są pomijane, a produkty bez EAN, bez zdjęć albo z nazwą hurtowni w treści — odrzucane.
+        @if($newStatus === 'active' && (! $channels || collect($channels)->contains(fn ($c) => str_contains(mb_strtolower($c), 'google'))))
+            Uwaga: wśród kanałów jest Google — produkty trafią też do Google Merchant.
+        @endif
+    </p>
 </div>
 
 @if($blocker)
@@ -24,9 +34,22 @@
     <div class="panel">
         <h2 style="margin-top:0">Wyślij do Shopify</h2>
         <div id="imp-progress" @unless($running) hidden @endunless>
-            <p id="imp-text" style="margin:0 0 6px"><strong>Trwa import…</strong></p>
+            <p id="imp-text" style="margin:0 0 6px"><strong>Uruchamianie…</strong></p>
             <div class="dxl-bar"><div id="imp-fill" style="width:0%"></div><span id="imp-pct">0%</span></div>
-            <p class="muted" id="imp-current" style="margin-top:8px"></p>
+            <div class="dxl-stats">
+                <span>Zrobione <b id="imp-done">0</b> / <b id="imp-limit">0</b></span>
+                <span>Zostało <b id="imp-left">0</b></span>
+                <span class="ok">✓ dodane <b id="imp-created">0</b></span>
+                <span>pominięte <b id="imp-skipped">0</b></span>
+                <span class="bad">✗ błędy <b id="imp-failed">0</b></span>
+                <span class="muted" id="imp-eta"></span>
+            </div>
+            <p class="muted" id="imp-current" style="margin:8px 0"></p>
+            <table id="imp-recent" class="dxl-recent"></table>
+            <form method="POST" action="{{ route('dropxl.import.cancel') }}" style="margin-top:8px">
+                @csrf
+                <button type="submit" class="btn secondary">Zatrzymaj</button>
+            </form>
         </div>
         <div @if($running) hidden @endif>
             <form method="POST" action="{{ route('dropxl.import.mode') }}" style="margin-bottom:10px">
@@ -41,14 +64,15 @@
                 <select name="limit">
                     @foreach([10, 50, 100, 250] as $l)<option value="{{ $l }}">{{ $l }} produktów</option>@endforeach
                 </select>
-                <button type="submit" class="btn" @disabled($blocker || count($next) === 0)>Wyślij do Shopify (jako szkice)</button>
+                <button type="submit" class="btn" @disabled($blocker || count($next) === 0)>{{ $newStatus === 'active' ? 'Wyślij do Shopify (aktywne)' : 'Wyślij do Shopify (jako szkice)' }}</button>
             </form>
-            @if(($status['state'] ?? '') === 'completed')
-                <p class="muted" style="margin-bottom:0">Ostatnio: utworzono {{ $status['created'] }}, pominięto {{ $status['skipped'] }}, błędy {{ $status['failed'] }}.</p>
+            @if(in_array($status['state'] ?? '', ['completed', 'cancelled'], true))
+                <p class="muted" style="margin-bottom:0">Ostatnio{{ ($status['state'] ?? '') === 'cancelled' ? ' (zatrzymany)' : '' }}:
+                    {{ ($status['kind'] ?? 'import') === 'activate' ? 'aktywowano' : 'dodano' }} {{ $status['created'] }}, pominięto {{ $status['skipped'] }}, błędy {{ $status['failed'] }}.</p>
             @elseif(($status['state'] ?? '') === 'failed')
                 <p style="margin-bottom:0">Ostatni import przerwany: {{ $status['error'] ?? '' }}</p>
             @endif
-            <p class="muted">W Shopify znajdziesz je w Produkty → filtr „Wersja robocza” albo po tagu <code>{{ \App\Services\DropXl\DropXlImportService::TAG }}</code>.</p>
+            <p class="muted">W Shopify znajdziesz je po tagu <code>{{ \App\Services\DropXl\DropXlImportService::TAG }}</code>.</p>
         </div>
     </div>
     <div class="panel">
@@ -84,7 +108,7 @@
     <div class="panel">
         <h2 style="margin-top:0">Podsumowanie</h2>
         <table>
-            <tr><td class="muted">Utworzone w Shopify (szkice)</td><td class="num-mono">{{ $counts['created'] ?? 0 }}</td></tr>
+            <tr><td class="muted">Utworzone w Shopify</td><td class="num-mono">{{ $counts['created'] ?? 0 }}</td></tr>
             <tr><td class="muted">Pominięte (duplikat / brak danych)</td><td class="num-mono">{{ $counts['skipped'] ?? 0 }}</td></tr>
             <tr><td class="muted">Błędy</td><td class="num-mono">{{ $counts['failed'] ?? 0 }}</td></tr>
         </table>
@@ -123,6 +147,11 @@
         <span>Uzupełnij już utworzone szkice ({{ $counts['created'] }}) o kategorię Shopify, wagę, typ i kolekcję według powyższych ustawień.</span>
         <button type="submit" class="btn secondary" @disabled($blocker)>Uzupełnij szkice</button>
     </form>
+    <form method="POST" action="{{ route('dropxl.import.activate') }}" class="row-actions" style="justify-content:space-between;align-items:center;margin-top:10px">
+        @csrf
+        <span>Aktywuj wszystkie dotąd utworzone produkty DropXL i opublikuj je w kanałach jak Songmics (pomija te, które zniknęły z oferty).</span>
+        <button type="submit" class="btn secondary" @disabled($blocker || $running)>Aktywuj utworzone</button>
+    </form>
 </div>
 @endif
 
@@ -156,7 +185,7 @@
             <tr>
                 <td class="num-mono">#{{ $i->batch }}</td>
                 <td>{{ $i->title }}<div class="muted" style="font-size:.85em">SKU {{ $i->sku }} · EAN {{ $i->ean ?? '—' }}</div></td>
-                <td>{{ ['created' => '✓ szkic w Shopify', 'skipped' => 'pominięty', 'failed' => '✗ błąd'][$i->status] ?? $i->status }}
+                <td>{{ ['created' => '✓ w Shopify', 'skipped' => 'pominięty', 'failed' => '✗ błąd'][$i->status] ?? $i->status }}
                     @if($i->message)<div class="muted" style="font-size:.85em">{{ $i->message }}</div>@endif</td>
                 <td class="num-mono">{{ $i->price ? number_format($i->price, 2, ',', ' ').' zł' : '—' }}</td>
                 <td>@if($i->adminUrl())<a href="{{ $i->adminUrl() }}" target="_blank" rel="noopener">otwórz w Shopify ↗</a>@endif</td>
@@ -170,17 +199,30 @@
 @if($running)
 <script>
 (function () {
+    const $ = (id) => document.getElementById(id);
+    const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+    const label = {created: '✓ dodany', warn: '⚠ dodany', skipped: 'pominięty', failed: '✗ błąd'};
     async function tick() {
         let d;
         try { d = await (await fetch(@json(route('dropxl.import.status')), {headers: {'Accept': 'application/json'}})).json(); }
         catch (e) { return setTimeout(tick, 4000); }
         if (!d.running) { location.reload(); return; }
-        const pct = d.limit ? Math.round(100 * d.done / d.limit) : 0;
-        document.getElementById('imp-fill').style.width = pct + '%';
-        document.getElementById('imp-pct').textContent = pct + '%';
-        document.getElementById('imp-text').innerHTML = '<strong>' + (d.state === 'queued' ? 'Uruchamianie…' : 'Wysłano ' + d.done + ' z ' + d.limit) + '</strong>';
-        document.getElementById('imp-current').textContent = d.current ? 'Teraz: ' + d.current : '';
-        setTimeout(tick, 2500);
+        const limit = d.limit || 0, done = d.done || 0;
+        const pct = limit ? Math.round(100 * done / limit) : 0;
+        $('imp-fill').style.width = pct + '%';
+        $('imp-pct').textContent = pct + '%';
+        const verb = d.kind === 'activate' ? 'Aktywuję' : 'Importuję';
+        $('imp-text').innerHTML = '<strong>' + (d.state === 'queued' ? 'Uruchamianie…' : verb + ' produkty: ' + done + ' z ' + limit) + '</strong>';
+        $('imp-done').textContent = done; $('imp-limit').textContent = limit; $('imp-left').textContent = Math.max(0, limit - done);
+        $('imp-created').textContent = d.created || 0; $('imp-skipped').textContent = d.skipped || 0; $('imp-failed').textContent = d.failed || 0;
+        if (d.started && done > 0 && limit > done) {
+            const per = (Date.now() / 1000 - d.started) / done, left = Math.round(per * (limit - done));
+            $('imp-eta').textContent = 'ok. ' + (left >= 60 ? Math.ceil(left / 60) + ' min' : left + ' s') + ' do końca';
+        } else { $('imp-eta').textContent = ''; }
+        $('imp-current').textContent = d.current ? 'Teraz: ' + d.current : '';
+        $('imp-recent').innerHTML = (d.recent || []).map((r) => '<tr class="' + r.result + '"><td>' + (label[r.result] || r.result) + '</td><td>' + esc(r.title)
+            + '<div class="muted" style="font-size:.85em">SKU ' + esc(r.sku) + (r.message ? ' · ' + esc(r.message) : '') + '</div></td></tr>').join('');
+        setTimeout(tick, 2000);
     }
     tick();
 })();
@@ -191,5 +233,10 @@
     .dxl-bar > div { height:22px; background:var(--accent); transition: width .6s; }
     .dxl-bar > span { position:absolute; inset:0; text-align:center; line-height:22px; font-size:12px; font-weight:600; }
     .dxl-warn { border-radius:8px; padding:10px 12px; }
+    .dxl-stats { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:8px; font-size:.92em; }
+    .dxl-stats .ok b { color:#2e9e5b; } .dxl-stats .bad b { color:#d9534f; }
+    .dxl-recent { font-size:.88em; } .dxl-recent td { padding:4px 6px; vertical-align:top; }
+    .dxl-recent tr.failed td:first-child { color:#d9534f; white-space:nowrap; } .dxl-recent tr.created td:first-child { color:#2e9e5b; white-space:nowrap; }
+    .dxl-recent tr.warn td:first-child { color:#d08b00; white-space:nowrap; } .dxl-recent tr.skipped td:first-child { white-space:nowrap; }
 </style>
 @endsection

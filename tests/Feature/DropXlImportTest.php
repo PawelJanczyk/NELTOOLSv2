@@ -80,6 +80,16 @@ class DropXlImportTest extends TestCase
             if (str_contains($q, 'tagsAdd')) {
                 return Http::response(['data' => ['tagsAdd' => ['userErrors' => []]]]);
             }
+            if (str_contains($q, 'publications(')) {
+                return Http::response(['data' => ['publications' => ['nodes' => [
+                    ['id' => 'gid://shopify/Publication/1', 'name' => 'Online Store'],
+                    ['id' => 'gid://shopify/Publication/2', 'name' => 'Google & YouTube'],
+                    ['id' => 'gid://shopify/Publication/3', 'name' => 'Facebook & Instagram'],
+                ]]]]);
+            }
+            if (str_contains($q, 'publishablePublish')) {
+                return Http::response(['data' => ['publishablePublish' => ['userErrors' => []]]]);
+            }
             if (str_contains($q, 'taxonomy')) {
                 return Http::response(['data' => ['taxonomy' => ['categories' => ['nodes' => []]]]]);
             }
@@ -91,7 +101,7 @@ class DropXlImportTest extends TestCase
     public function test_imports_as_draft_without_publishing_and_skips_duplicates_and_bad_rows(): void
     {
         DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
-        DropxlSetting::current()->update(['gpsr_manufacturer' => 'Firma X, Adres 1']);
+        DropxlSetting::current()->update(['gpsr_manufacturer' => 'Firma X, Adres 1', 'new_status' => 'draft']);
         $this->product('1');
         $this->product('2');                    // już jest w sklepie
         $this->product('3', ['ean' => null]);   // brak EAN
@@ -137,12 +147,54 @@ class DropXlImportTest extends TestCase
         $this->fakeShopify();
 
         $this->admin()->get('/dropxl/import')->assertOk()
-            ->assertSee('Wyślij do Shopify (jako szkice)')->assertSee('nie są publikowane w żadnym kanale', false)->assertSee('Szafka 1');
+            ->assertSee('Wyślij do Shopify (aktywne)')->assertSee('Google Merchant')->assertSee('Szafka 1');
 
         $this->admin()->post('/dropxl/import')->assertRedirect('/dropxl/import');
         $this->assertSame(1, DropxlImport::where('status', 'created')->count());
-        $this->admin()->get('/dropxl/import')->assertOk()->assertSee('szkic w Shopify')->assertSee('otwórz w Shopify');
-        $this->admin()->getJson('/dropxl/import/postep')->assertOk()->assertJson(['state' => 'completed', 'created' => 1]);
+        $this->admin()->get('/dropxl/import')->assertOk()->assertSee('w Shopify')->assertSee('otwórz w Shopify')->assertSee('Aktywuj utworzone');
+        $this->admin()->getJson('/dropxl/import/postep')->assertOk()
+            ->assertJson(['state' => 'completed', 'created' => 1, 'kind' => 'import'])
+            ->assertJsonPath('recent.0.sku', '1')->assertJsonPath('recent.0.result', 'created');
+
+        $this->admin()->post('/dropxl/import/status-nowych', ['new_status' => 'draft'])->assertRedirect('/dropxl/import');
+        $this->admin()->get('/dropxl/import')->assertOk()->assertSee('Wyślij do Shopify (jako szkice)');
+    }
+
+    public function test_imports_active_and_publishes_to_songmics_channels(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        \App\Models\SyncSetting::current()->update(['sales_channels' => 'Online Store, Facebook & Instagram']);
+        $this->product('1');
+        $this->fakeShopify();
+
+        $st = app(DropXlImportService::class)->importBatch(10);
+
+        $this->assertSame(1, $st['created']);
+        $create = collect($this->sent)->first(fn ($b) => str_contains($b['query'] ?? '', 'productSet'));
+        $this->assertSame('ACTIVE', $create['variables']['input']['status']);
+        $pub = collect($this->sent)->first(fn ($b) => str_contains($b['query'] ?? '', 'publishablePublish'));
+        $this->assertSame(['gid://shopify/Publication/1', 'gid://shopify/Publication/3'], array_column($pub['variables']['input'], 'publicationId'));
+        $this->assertNull(DropxlImport::where('sku', '1')->value('message'));
+    }
+
+    public function test_earlier_drafts_can_be_activated_and_import_can_be_cancelled(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        $this->product('1');
+        $this->product('2');
+        $this->fakeShopify();
+        DropxlImport::create(['sku' => '9', 'title' => 'Stary szkic', 'status' => 'created', 'shopify_product_id' => 'gid://shopify/Product/9', 'batch' => 1]);
+        DropxlImport::create(['sku' => '8', 'title' => 'Zniknął', 'status' => 'created', 'shopify_product_id' => 'gid://shopify/Product/8', 'batch' => 1, 'missing_since' => now()]);
+
+        $this->admin()->post('/dropxl/import/aktywuj')->assertRedirect('/dropxl/import');
+        $activated = collect($this->sent)->filter(fn ($b) => str_contains($b['query'] ?? '', 'productUpdate') && ($b['variables']['input']['status'] ?? null) === 'ACTIVE');
+        $this->assertSame(['gid://shopify/Product/9'], $activated->pluck('variables.input.id')->values()->all());
+        $this->admin()->getJson('/dropxl/import/postep')->assertJson(['state' => 'completed', 'kind' => 'activate', 'created' => 1]);
+
+        app(DropXlImportService::class)->cancel();
+        $st = app(DropXlImportService::class)->importBatch(10);
+        $this->assertSame('cancelled', $st['state']);
+        $this->assertSame(0, $st['done']);
     }
 
     public function test_import_blocked_when_writes_disabled(): void
