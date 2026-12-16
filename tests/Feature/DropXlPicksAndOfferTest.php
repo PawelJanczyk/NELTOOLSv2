@@ -1,0 +1,164 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\DropxlCategory;
+use App\Models\DropxlImport;
+use App\Models\DropxlPick;
+use App\Models\DropxlProduct;
+use App\Models\DropxlSetting;
+use App\Services\DropXl\DropXlImportService;
+use App\Services\DropXl\DropXlOfferSync;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class DropXlPicksAndOfferTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private array $sent = [];
+
+    private function admin()
+    {
+        return $this->withSession(['admin_authenticated' => true]);
+    }
+
+    private function product(string $sku, string $path = 'Meble > Łóżka', array $over = []): DropxlProduct
+    {
+        return DropxlProduct::create(array_merge([
+            'sku' => $sku, 'ean' => '8718475'.str_pad($sku, 6, '0', STR_PAD_LEFT), 'title' => "Łóżko {$sku}",
+            'category_path' => $path, 'stock' => 20, 'b2b_price' => 100.0, 'webshop_price' => 151.99,
+            'parcel_or_pallet' => 'parcel', 'packages' => 1, 'images' => ['https://vdxl.im/'.$sku.'.jpg'],
+        ], $over));
+    }
+
+    private function fakeShopify(): void
+    {
+        config([
+            'neltools.shopify.shop_domain' => 'test.myshopify.com',
+            'neltools.shopify.admin_access_token' => 'shpat_test',
+            'neltools.shopify.location_id' => 'gid://shopify/Location/1',
+            'neltools.shopify.enable_writes' => true,
+        ]);
+        Http::fake(['test.myshopify.com/*' => function ($request) {
+            $b = $request->data();
+            $this->sent[] = $b;
+            $q = $b['query'] ?? '';
+            if (str_contains($q, 'productVariant(id')) {
+                return Http::response(['data' => ['productVariant' => ['inventoryItem' => ['id' => 'gid://shopify/InventoryItem/5']]]]);
+            }
+            foreach (['inventorySetQuantities', 'productVariantsBulkUpdate', 'productUpdate'] as $m) {
+                if (str_contains($q, $m)) {
+                    return Http::response(['data' => [$m => ['userErrors' => [], 'product' => ['id' => 'x', 'status' => 'DRAFT'], 'productVariants' => []]]]);
+                }
+            }
+            if (str_contains($q, 'productVariants')) {
+                return Http::response(['data' => ['productVariants' => ['nodes' => []]]]);
+            }
+
+            return Http::response(['data' => []]);
+        }]);
+    }
+
+    public function test_grid_checkboxes_and_filter_pick_and_import_takes_only_picked(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        foreach (['1', '2', '3'] as $s) {
+            $this->product($s);
+        }
+        $this->product('9', 'Meble > Sofy', ['title' => 'Sofa 9']);
+
+        $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('Łóżko 1')->assertSee('Zapisz zaznaczenie');
+        $this->admin()->from('/dropxl/produkty')->post('/dropxl/produkty/wybor', ['visible' => ['1', '2', '3', '9'], 'picked' => ['2']]);
+        $this->assertSame(['2'], DropxlPick::pluck('sku')->all());
+
+        // zaznacz wszystkie z filtra (podkategoria Sofy)
+        $this->admin()->post('/dropxl/produkty/zaznacz-filtr?kategoria='.urlencode('Meble > Sofy'), ['akcja' => 'zaznacz']);
+        $this->assertEqualsCanonicalizing(['2', '9'], DropxlPick::pluck('sku')->all());
+
+        // filtr „tylko zaznaczone”
+        $this->admin()->get('/dropxl/produkty?wybrane=tak')->assertSee('Łóżko 2')->assertDontSee('Łóżko 1');
+
+        // tryb domyślny: import tylko zaznaczonych
+        $skus = array_column(app(DropXlImportService::class)->nextCandidates(10), 'sku');
+        $this->assertEqualsCanonicalizing(['2', '9'], $skus);
+
+        DropxlSetting::current()->update(['import_mode' => 'all']);
+        $this->assertCount(4, app(DropXlImportService::class)->nextCandidates(10));
+    }
+
+    private function offerFile(array $rows, int $filler = 100000): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'offer');
+        $h = fopen($path, 'w');
+        fwrite($h, "SKU,Stock,B2B price,EAN,Webshop price,estimated_total_delivery_time,estimated_dispatch_time\n");
+        foreach ($rows as $r) {
+            fwrite($h, implode(',', $r)."\n");
+        }
+        for ($i = 0; $i < $filler; $i++) {
+            fwrite($h, 'X'.$i.",1,10.00,1,15.99,5,1\n");
+        }
+        fclose($h);
+
+        return $path;
+    }
+
+    private function imported(string $sku, int $stock, float $price): DropxlImport
+    {
+        return DropxlImport::create(['sku' => $sku, 'title' => "Łóżko {$sku}", 'status' => 'created', 'category_path' => 'Meble > Łóżka',
+            'shopify_product_id' => 'gid://shopify/Product/'.$sku, 'shopify_variant_id' => 'gid://shopify/ProductVariant/'.$sku,
+            'price' => $price, 'b2b_price' => 100.0, 'last_stock' => $stock]);
+    }
+
+    public function test_offer_sync_updates_changed_stock_and_price_and_drafts_missing(): void
+    {
+        $this->fakeShopify();
+        $this->imported('1', 20, 172.99);   // stan zmieni się na 0 (zostaje, wyprzedany)
+        $this->imported('2', 5, 172.99);    // bez zmian
+        $this->imported('3', 5, 172.99);    // znika z pliku -> szkic
+        $this->imported('4', 5, 172.99);    // cena zakupu rośnie
+        $q = app(\App\Services\DropXl\DropXlPricing::class)->quote(100.0, 151.99, DropxlSetting::current());
+        DropxlImport::query()->update(['price' => $q['price']]);
+
+        $path = $this->offerFile([['1', 0, '100.00', '1', '151.99', 5, 1], ['2', 5, '100.00', '2', '151.99', 5, 1], ['4', 5, '150.00', '4', '220.99', 5, 1]]);
+        $st = app(DropXlOfferSync::class)->runFile($path);
+        @unlink($path);
+
+        $this->assertSame(1, $st['to_draft']);
+        $this->assertSame(1, $st['price_changed']);
+        $this->assertSame(0, $st['errors']);
+        $this->assertSame(0, DropxlImport::where('sku', '1')->value('last_stock'));
+        $this->assertNotNull(DropxlImport::where('sku', '3')->value('missing_since'));
+
+        $calls = collect($this->sent)->pluck('query');
+        $this->assertSame(2, $calls->filter(fn ($q) => str_contains($q, 'inventorySetQuantities'))->count()); // 1 (stan 0) + 3 (zniknął)
+        $this->assertSame(1, $calls->filter(fn ($q) => str_contains($q, 'productUpdate'))->count());         // tylko szkic dla 3
+        $this->assertFalse($calls->contains(fn ($q) => str_contains($q, 'productDelete')));                   // nic nie kasujemy
+    }
+
+    public function test_offer_sync_aborts_on_incomplete_file(): void
+    {
+        $this->fakeShopify();
+        $this->imported('1', 5, 100.0);
+        $path = $this->offerFile([['1', 0, '100.00', '1', '151.99', 5, 1]], 10);
+
+        try {
+            app(DropXlOfferSync::class)->runFile($path);
+            $this->fail('Powinno przerwać');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('niepełny', $e->getMessage());
+        } finally {
+            @unlink($path);
+        }
+        $this->assertSame(5, DropxlImport::first()->last_stock);
+        $this->assertFalse(collect($this->sent)->contains(fn ($b) => str_contains($b['query'] ?? '', 'inventorySetQuantities')));
+    }
+
+    public function test_offer_interval_setting(): void
+    {
+        $this->admin()->post('/dropxl/stany/czestotliwosc', ['offer_every_hours' => 6])->assertRedirect('/dropxl/import');
+        $this->assertSame(6, DropxlSetting::current()->offer_every_hours);
+        $this->admin()->post('/dropxl/stany/czestotliwosc', ['offer_every_hours' => 5])->assertSessionHasErrors('offer_every_hours');
+    }
+}

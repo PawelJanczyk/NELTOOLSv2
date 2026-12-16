@@ -3,8 +3,7 @@
 @section('content')
 <h1>DropXL — pobrane produkty</h1>
 @include('dropxl._tabs')
-<p class="sub">Tak wyglądają dane z DropXL dla wybranych kategorii, zanim cokolwiek trafi do Shopify. Po 10 na stronę.
-    <a href="{{ route('dropxl.index') }}">← kategorie</a> · <a href="{{ route('dropxl.prices') }}">ceny i filtry</a></p>
+<p class="sub">Produkty z kategorii zaznaczonych w zakładce 1. <strong>Zaznacz checkboxem te, które chcesz mieć w sklepie</strong> — import (zakładka 4) weźmie tylko zaznaczone. Nic tu nie zmienia się w Shopify.</p>
 
 @if($products->total() > 0)
     @if($brandLeaks === 0)
@@ -31,58 +30,82 @@
     </form>
 </details>
 
-<form method="GET" class="row-actions" style="margin-bottom:14px">
-    <select name="kategoria" onchange="this.form.submit()">
-        <option value="">Wszystkie wybrane kategorie ({{ number_format($products->total(), 0, ',', ' ') }})</option>
-        @foreach($categories as $c)
-            <option value="{{ $c }}" @selected($category === $c)>{{ $c }}</option>
+@php($qs = array_filter($filters, fn ($v) => $v !== null && $v !== ''))
+<form method="GET" class="panel dxl-filters">
+    <select name="kategoria">
+        <option value="">Wszystkie kategorie</option>
+        @foreach($categories as $path => $n)
+            @php($depth = substr_count($path, ' > '))
+            <option value="{{ $path }}" @selected(($filters['kategoria'] ?? '') === $path)>{{ str_repeat('  ', $depth) }}{{ $depth ? '└ ' : '' }}{{ \Illuminate\Support\Str::afterLast($path, ' > ') }} ({{ $n }})</option>
         @endforeach
     </select>
+    <input type="search" name="szukaj" value="{{ $filters['szukaj'] ?? '' }}" placeholder="Szukaj: nazwa, SKU, EAN">
+    <input type="number" name="cena_od" value="{{ $filters['cena_od'] ?? '' }}" placeholder="cena od" min="0" style="width:100px">
+    <input type="number" name="cena_do" value="{{ $filters['cena_do'] ?? '' }}" placeholder="cena do" min="0" style="width:100px">
+    <label><input type="checkbox" name="dostepne" value="1" @checked(! empty($filters['dostepne']))> tylko dostępne</label>
+    <select name="wybrane">
+        <option value="">wszystkie</option>
+        <option value="tak" @selected(($filters['wybrane'] ?? '') === 'tak')>tylko zaznaczone</option>
+        <option value="nie" @selected(($filters['wybrane'] ?? '') === 'nie')>niezaznaczone</option>
+    </select>
+    <button class="btn secondary" type="submit">Filtruj</button>
+    <span class="muted">Cena filtra = cena na vidaxl.pl. Znaleziono {{ number_format($products->total(), 0, ',', ' ') }} · zaznaczonych do importu łącznie: <strong>{{ number_format($pickedTotal, 0, ',', ' ') }}</strong></span>
 </form>
 
-@forelse($products as $p)
-    @php($q = $p->b2b_price ? app(\App\Services\DropXl\DropXlPricing::class)->quote($p->b2b_price, $p->webshop_price, $settings, app(\App\Services\DropXl\DropXlPricing::class)->markupForPath($p->category_path, $overrides)) : null)
-    <div class="panel">
-        <div style="display:flex;gap:18px;align-items:flex-start">
-            <div style="flex:0 0 260px">
-                @if($p->images)
-                    <img src="{{ $p->images[0] }}" alt="" style="width:260px;height:260px;object-fit:contain;background:#fff;border-radius:8px">
-                    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">
-                        @foreach(array_slice($p->images, 1, 10) as $img)
-                            <img src="{{ $img }}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:4px;background:#fff">
-                        @endforeach
-                    </div>
-                    <div class="muted" style="font-size:.85em">{{ count($p->images) }} zdjęć</div>
-                @endif
+@if($products->total() > 0)
+<form method="POST" action="{{ route('dropxl.picks.filtered', $qs) }}" class="row-actions" style="margin:-4px 0 12px">
+    @csrf
+    <button class="btn secondary" name="akcja" value="zaznacz" type="submit">Zaznacz wszystkie pasujące ({{ number_format(min(5000, $products->total()), 0, ',', ' ') }})</button>
+    <button class="btn secondary" name="akcja" value="odznacz" type="submit">Odznacz wszystkie pasujące</button>
+</form>
+@endif
+
+<form method="POST" action="{{ route('dropxl.picks') }}">
+    @csrf
+    <div class="dxl-grid">
+    @forelse($products as $p)
+        @php($q = $p->b2b_price ? app(\App\Services\DropXl\DropXlPricing::class)->quote($p->b2b_price, $p->webshop_price, $settings, app(\App\Services\DropXl\DropXlPricing::class)->markupForPath($p->category_path, $overrides)) : null)
+        @php($imp = $importedOnPage[$p->sku] ?? null)
+        <label class="dxl-card {{ isset($pickedOnPage[$p->sku]) ? 'on' : '' }}">
+            <input type="hidden" name="visible[]" value="{{ $p->sku }}">
+            <div class="pick"><input type="checkbox" name="picked[]" value="{{ $p->sku }}" @checked(isset($pickedOnPage[$p->sku])) onchange="this.closest('.dxl-card').classList.toggle('on', this.checked)">
+                @if($imp === 'created')<span class="badge">w Shopify</span>@endif</div>
+            @if($p->images)<img src="{{ $p->images[0] }}" alt="" loading="lazy">@endif
+            <div class="t">{{ $p->title }}</div>
+            <div class="m">
+                @if($q)<strong>{{ number_format($q['price'], 2, ',', ' ') }} zł</strong> <span class="muted">· zarobek {{ number_format($q['profit_net'], 0, ',', ' ') }} zł</span>@endif
             </div>
-            <div style="flex:1;min-width:0">
-                <h2 style="margin:0 0 4px">{{ $p->title }}</h2>
-                <div class="muted" style="font-size:.9em">SKU {{ $p->sku }} · EAN {{ $p->ean ?? '—' }} · {{ $p->category_path }} · kategoria Google {{ $p->google_category_id ?? '—' }}</div>
-                <table style="margin:10px 0">
-                    <tr><td class="muted">Stan u DropXL</td><td class="num-mono">{{ $p->stock }}</td>
-                        <td class="muted">Wysyłka</td><td>{{ $p->parcel_or_pallet === 'pallet' ? 'paleta' : 'paczka' }}{{ $p->packages ? ', paczek: '.$p->packages : '' }}{{ $p->weight ? ', '.number_format($p->weight, 1, ',', ' ').' kg' : '' }}</td></tr>
-                    <tr><td class="muted">Cena B2B netto</td><td class="num-mono">{{ $p->b2b_price !== null ? number_format($p->b2b_price, 2, ',', ' ').' zł' : '—' }}</td>
-                        <td class="muted">Cena na vidaxl.pl</td><td class="num-mono">{{ $p->webshop_price !== null ? number_format($p->webshop_price, 2, ',', ' ').' zł' : '—' }}</td></tr>
-                    @if($q)
-                    <tr><td class="muted"><strong>Nasza cena</strong></td><td class="num-mono"><strong>{{ number_format($q['price'], 2, ',', ' ') }} zł</strong></td>
-                        <td class="muted">Zarobek netto / marża</td><td class="num-mono">{{ number_format($q['profit_net'], 2, ',', ' ') }} zł / {{ number_format($q['margin_percent'], 1, ',', ' ') }}%</td></tr>
-                    @endif
-                    <tr><td class="muted">Kolor</td><td>{{ $p->color ?? '—' }}</td><td class="muted">Wymiary</td><td>{{ $p->size ?? '—' }}</td></tr>
-                    <tr><td class="muted">Dostawa</td><td>{{ $p->delivery_days ? $p->delivery_days.' dni rob.' : '—' }}</td><td class="muted">Link</td><td>@if($p->link)<a href="{{ $p->link }}" target="_blank" rel="noopener">vidaxl.pl</a>@endif</td></tr>
-                </table>
-                <details>
-                    <summary style="cursor:pointer">Opis i parametry od DropXL</summary>
-                    {{-- Treść z pliku hurtowni: wyświetlana bez skryptów i stylów --}}
-                    <div class="rte" style="margin-top:8px">{!! strip_tags((string) $p->description_html, '<p><br><ul><ol><li><strong><b><em><i><h2><h3><h4><table><tr><td><th>') !!}</div>
-                    <div class="rte" style="margin-top:8px">{!! strip_tags((string) $p->properties_html, '<p><br><ul><ol><li><strong><b><em><i>') !!}</div>
-                    <div style="border-top:1px dashed var(--border);margin-top:8px">{!! $gpsr->footerHtml($p, $settings) ?: '<p class="muted" style="font-size:12px">Brak danych GPSR dla tego produktu.</p>' !!}</div>
-                </details>
-            </div>
-        </div>
+            <div class="muted s">stan {{ $p->stock }} · {{ $p->parcel_or_pallet === 'pallet' ? 'paleta' : 'paczka' }}{{ $p->weight ? ' · '.number_format($p->weight, 1, ',', ' ').' kg' : '' }}</div>
+            <details onclick="event.stopPropagation()">
+                <summary class="muted s">szczegóły</summary>
+                <div class="muted s">SKU {{ $p->sku }} · EAN {{ $p->ean ?? '—' }}<br>{{ $p->category_path }}<br>vidaxl.pl: {{ $p->webshop_price !== null ? number_format($p->webshop_price, 2, ',', ' ').' zł' : '—' }} · B2B netto {{ number_format((float) $p->b2b_price, 2, ',', ' ') }} zł</div>
+                <div class="rte s" style="margin-top:6px">{!! strip_tags((string) $p->description_html, '<p><br><ul><ol><li><strong><b><em><i>') !!}</div>
+                <div class="rte s">{!! strip_tags((string) $p->properties_html, '<p><br><ul><ol><li><strong><b><em><i>') !!}</div>
+                <div class="s">{!! $gpsr->footerHtml($p, $settings) !!}</div>
+            </details>
+        </label>
+    @empty
+        <div class="panel"><p class="muted" style="margin:0">Brak produktów. Zaznacz kategorie w zakładce 1 i kliknij „Synchronizuj DropXL teraz”, albo zmień filtry.</p></div>
+    @endforelse
     </div>
-@empty
-    <div class="panel"><p class="muted" style="margin:0">Brak pobranych produktów. Zaznacz kategorie i kliknij „Synchronizuj DropXL teraz” w zakładce DropXL.</p></div>
-@endforelse
+    @if($products->count())
+        <div class="dxl-save"><button type="submit" class="btn">Zapisz zaznaczenie na tej stronie</button></div>
+    @endif
+</form>
 
 <div class="pagination">{{ $products->links() }}</div>
+
+<style>
+    .dxl-filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .dxl-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px; }
+    .dxl-card { display:block; background:var(--panel); border:2px solid var(--border); border-radius:10px; padding:8px; cursor:pointer; position:relative; }
+    .dxl-card.on { border-color: var(--accent); }
+    .dxl-card img { width:100%; aspect-ratio:1; object-fit:contain; background:#fff; border-radius:6px; }
+    .dxl-card .pick { position:absolute; top:12px; left:12px; display:flex; gap:6px; align-items:center; }
+    .dxl-card .pick input { width:20px; height:20px; }
+    .dxl-card .badge { background:#2e7d32; color:#fff; font-size:11px; padding:2px 6px; border-radius:4px; }
+    .dxl-card .t { font-size:13px; line-height:1.3; margin:6px 0 4px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+    .dxl-card .s { font-size:12px; }
+    .dxl-save { position:sticky; bottom:0; padding:10px 0; background:linear-gradient(transparent, var(--bg, #0000) 30%); text-align:right; }
+</style>
 @endsection

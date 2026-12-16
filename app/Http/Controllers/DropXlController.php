@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\DropxlCatalogRun;
 use App\Models\DropxlImport;
+use App\Models\DropxlPick;
 use App\Models\DropxlCategory;
 use App\Models\DropxlProduct;
 use App\Models\DropxlSetting;
@@ -218,7 +219,49 @@ class DropXlController extends Controller
             'counts' => DropxlImport::selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
             'gpsrMissing' => ! DropxlSetting::current()->gpsr_manufacturer,
             'categoryRows' => $this->categoryRows(),
+            'mode' => DropxlSetting::current()->import_mode,
+            'pickedTotal' => DropxlPick::count(),
+            'offer' => app(\App\Services\DropXl\DropXlOfferSync::class)->status(),
+            'offerEvery' => (int) (DropxlSetting::current()->offer_every_hours ?: 3),
+            'offerConfigured' => app(\App\Services\DropXl\DropXlOfferSync::class)->isConfigured(),
         ]);
+    }
+
+    public function saveImportMode(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['import_mode' => ['required', 'in:picked,all']]);
+        DropxlSetting::current()->update($data);
+
+        return redirect()->route('dropxl.import')->with('status', $data['import_mode'] === 'all'
+            ? 'Import weźmie wszystkie produkty z wybranych kategorii (po filtrach).'
+            : 'Import weźmie tylko produkty zaznaczone w „Pobranych produktach”.');
+    }
+
+    public function saveOfferInterval(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['offer_every_hours' => ['required', 'in:1,2,3,4,6,12']]);
+        DropxlSetting::current()->update(['offer_every_hours' => (int) $data['offer_every_hours']]);
+
+        return redirect()->route('dropxl.import')->with('status', 'Stany i ceny będą aktualizowane co '.$data['offer_every_hours'].' h.');
+    }
+
+    /** Przycisk „Aktualizuj stany i ceny teraz”. */
+    public function runOffer(DropXlCatalogService $catalog): RedirectResponse
+    {
+        $sync = app(\App\Services\DropXl\DropXlOfferSync::class);
+        if (! $sync->isConfigured()) {
+            return redirect()->route('dropxl.import')->withErrors(['import' => 'Brak linku do pliku stanów i cen (zakładka 1 → Źródło danych).']);
+        }
+        if (! $catalog->launchInBackground('dropxl:offer', 'dropxl-offer.log')) {
+            @set_time_limit(600);
+            try {
+                $sync->run();
+            } catch (\Throwable $e) {
+                return redirect()->route('dropxl.import')->withErrors(['import' => $e->getMessage()]);
+            }
+        }
+
+        return redirect()->route('dropxl.import')->with('status', 'Aktualizacja stanów i cen ruszyła (trwa 1–3 minuty).');
     }
 
     /**
@@ -297,7 +340,8 @@ class DropXlController extends Controller
 
     public function runImport(Request $request, DropXlImportService $import, DropXlCatalogService $catalog): RedirectResponse
     {
-        $limit = max(1, min(10, (int) $request->input('limit', 10)));  // na razie tylko próbne partie po 10
+        $limit = (int) $request->input('limit', 10);
+        $limit = in_array($limit, [10, 50, 100, 250], true) ? $limit : 10;
         if ($reason = $import->blocker()) {
             return redirect()->route('dropxl.import')->withErrors(['import' => $reason]);
         }
@@ -331,19 +375,64 @@ class DropXlController extends Controller
         return redirect()->route('dropxl.products')->with('status', 'Zapisano dane producenta do sekcji GPSR.');
     }
 
-    /** Podgląd pobranych produktów — pełne dane (zdjęcia, opis, parametry), po 10 na stronę. */
-    public function products(Request $request): View
+    /** Filtry listy pobranych produktów (wspólne dla widoku i „zaznacz wszystkie z filtra”). */
+    private function productQuery(Request $request)
     {
-        $category = (string) $request->query('kategoria', '');
-        $query = DropxlProduct::query()->orderByDesc('stock')->orderBy('sku');
+        $q = DropxlProduct::query();
+        $category = (string) $request->input('kategoria', '');
         if ($category !== '') {
-            $query->where(fn ($q) => $q->where('category_path', $category)->orWhere('category_path', 'like', $category.' > %'));
+            $q->where(fn ($w) => $w->where('category_path', $category)->orWhere('category_path', 'like', $category.' > %'));
+        }
+        $search = trim((string) $request->input('szukaj', ''));
+        if ($search !== '') {
+            foreach (preg_split('/\s+/u', $search) as $word) {
+                $q->where(fn ($w) => $w->where('title', 'like', '%'.$word.'%')->orWhere('sku', $word)->orWhere('ean', $word));
+            }
+        }
+        if (is_numeric($request->input('cena_od'))) {
+            $q->where('webshop_price', '>=', (float) $request->input('cena_od'));
+        }
+        if (is_numeric($request->input('cena_do'))) {
+            $q->where('webshop_price', '<=', (float) $request->input('cena_do'));
+        }
+        if ($request->boolean('dostepne')) {
+            $q->where('stock', '>', 0);
+        }
+        $picked = DropxlPick::query()->select('sku');
+        if ($request->input('wybrane') === 'tak') {
+            $q->whereIn('sku', $picked);
+        } elseif ($request->input('wybrane') === 'nie') {
+            $q->whereNotIn('sku', $picked);
         }
 
+        return $q;
+    }
+
+    /** Pobrane produkty: siatka z miniaturami, filtrami i checkboxami „do importu”. */
+    public function products(Request $request): View
+    {
+        $products = $this->productQuery($request)->orderByDesc('stock')->orderBy('sku')->paginate(48)->withQueryString();
+        $skus = $products->pluck('sku')->all();
+
+        // Podkategorie do filtra: wszystkie ścieżki pobranych produktów i ich przodkowie (bez liczenia od nowa całego drzewa).
+        $paths = [];
+        foreach (DropxlProduct::query()->selectRaw('category_path, count(*) as n')->groupBy('category_path')->get() as $row) {
+            $acc = [];
+            foreach (explode(' > ', $row->category_path) as $seg) {
+                $acc[] = $seg;
+                $k = implode(' > ', $acc);
+                $paths[$k] = ($paths[$k] ?? 0) + $row->n;
+            }
+        }
+        ksort($paths);
+
         return view('dropxl.products', [
-            'products' => $query->paginate(10)->withQueryString(),
-            'categories' => DropxlCategory::where('selected', true)->orderBy('path')->pluck('path'),
-            'category' => $category,
+            'products' => $products,
+            'categories' => $paths,
+            'filters' => $request->only(['kategoria', 'szukaj', 'cena_od', 'cena_do', 'dostepne', 'wybrane']),
+            'pickedOnPage' => DropxlPick::whereIn('sku', $skus)->pluck('sku')->flip()->all(),
+            'importedOnPage' => DropxlImport::whereIn('sku', $skus)->pluck('status', 'sku')->all(),
+            'pickedTotal' => DropxlPick::count(),
             'settings' => DropxlSetting::current(),
             'gpsr' => app(\App\Services\DropXl\DropXlGpsr::class),
             'overrides' => app(DropXlPricing::class)->categoryOverrides(),
@@ -354,5 +443,43 @@ class DropXlController extends Controller
                 }
             })->count(),
         ]);
+    }
+
+    /** Zapis checkboxów z jednej strony listy. */
+    public function savePicks(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'visible' => ['array'], 'visible.*' => ['string', 'max:64'],
+            'picked' => ['array'], 'picked.*' => ['string', 'max:64'],
+        ]);
+        $visible = $data['visible'] ?? [];
+        $picked = array_values(array_intersect($data['picked'] ?? [], $visible));
+        DropxlPick::whereIn('sku', array_diff($visible, $picked))->delete();
+        foreach ($picked as $sku) {
+            DropxlPick::firstOrCreate(['sku' => $sku]);
+        }
+
+        return redirect()->to(url()->previous())->with('status', 'Zapisano wybór na tej stronie. Wybranych do importu: '.DropxlPick::count().'.');
+    }
+
+    /** Zaznacz / odznacz wszystkie produkty pasujące do bieżącego filtra. */
+    public function pickFiltered(Request $request): RedirectResponse
+    {
+        $skus = $this->productQuery($request)->limit(5000)->pluck('sku');
+        if ($request->input('akcja') === 'odznacz') {
+            DropxlPick::whereIn('sku', $skus)->delete();
+            $msg = 'Odznaczono '.$skus->count().' produktów.';
+        } else {
+            $existing = DropxlPick::whereIn('sku', $skus)->pluck('sku')->flip();
+            $now = now();
+            $rows = $skus->reject(fn ($s) => isset($existing[$s]))->map(fn ($s) => ['sku' => $s, 'created_at' => $now, 'updated_at' => $now])->values()->all();
+            foreach (array_chunk($rows, 500) as $chunk) {
+                DropxlPick::insert($chunk);
+            }
+            $msg = 'Zaznaczono '.count($rows).' produktów'.($skus->count() >= 5000 ? ' (limit 5000 na raz)' : '').'.';
+        }
+
+        return redirect()->route('dropxl.products', $request->only(['kategoria', 'szukaj', 'cena_od', 'cena_do', 'dostepne', 'wybrane']))
+            ->with('status', $msg.' Wybranych do importu: '.DropxlPick::count().'.');
     }
 }

@@ -705,6 +705,14 @@ class ShopifyClient
         }
     }
 
+    /** gid pozycji magazynowej wariantu (potrzebny do zmiany stanu). */
+    public function variantInventoryItemId(string $variantId): ?string
+    {
+        $data = $this->graphql('query($id: ID!) { productVariant(id: $id) { inventoryItem { id } } }', ['id' => $variantId]);
+
+        return $data['productVariant']['inventoryItem']['id'] ?? null;
+    }
+
     /** Ustawia wagę wariantu (kg). */
     public function updateVariantWeight(string $productId, string $variantId, float $weightKg): void
     {

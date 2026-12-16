@@ -47,11 +47,16 @@ Route::middleware('admin')->group(function () {
     Route::post('/dropxl/anuluj', [DropXlController::class, 'cancel'])->name('dropxl.cancel');
     Route::post('/dropxl/zrodlo', [DropXlController::class, 'saveSources'])->name('dropxl.sources');
     Route::post('/dropxl/gpsr', [DropXlController::class, 'saveGpsr'])->name('dropxl.gpsr');
+    Route::post('/dropxl/produkty/wybor', [DropXlController::class, 'savePicks'])->name('dropxl.picks');
+    Route::post('/dropxl/produkty/zaznacz-filtr', [DropXlController::class, 'pickFiltered'])->name('dropxl.picks.filtered');
     Route::get('/dropxl/produkty', [DropXlController::class, 'products'])->name('dropxl.products');
     Route::get('/dropxl/import', [DropXlController::class, 'import'])->name('dropxl.import');
     Route::post('/dropxl/import', [DropXlController::class, 'runImport'])->name('dropxl.import.run');
     Route::post('/dropxl/import/kolekcje', [DropXlController::class, 'saveCollections'])->name('dropxl.import.collections');
     Route::post('/dropxl/import/uzupelnij', [DropXlController::class, 'repairImported'])->name('dropxl.import.repair');
+    Route::post('/dropxl/import/tryb', [DropXlController::class, 'saveImportMode'])->name('dropxl.import.mode');
+    Route::post('/dropxl/stany/czestotliwosc', [DropXlController::class, 'saveOfferInterval'])->name('dropxl.offer.interval');
+    Route::post('/dropxl/stany', [DropXlController::class, 'runOffer'])->name('dropxl.offer');
     Route::get('/dropxl/import/postep', [DropXlController::class, 'importStatus'])->name('dropxl.import.status');
     Route::get('/dropxl/ceny', [DropXlController::class, 'prices'])->name('dropxl.prices');
     Route::post('/dropxl/ceny', [DropXlController::class, 'savePrices'])->name('dropxl.prices.save');

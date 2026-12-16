@@ -184,9 +184,11 @@ class DropXlImportService
     public function nextCandidates(int $limit): array
     {
         $done = DropxlImport::pluck('sku')->flip();
+        $onlyPicked = DropxlSetting::current()->import_mode !== 'all';
+        $picked = $onlyPicked ? \App\Models\DropxlPick::pluck('sku')->flip() : null;
         $byCategory = [];
         foreach ($this->pricing->candidates()['items'] as $it) {
-            if (isset($done[$it['sku']])) {
+            if (isset($done[$it['sku']]) || ($picked !== null && ! isset($picked[$it['sku']]))) {
                 continue;
             }
             $byCategory[$it['category_path']][] = $it;
@@ -254,7 +256,8 @@ class DropXlImportService
             $this->saveStatus($st);
             $log && $log("→ {$p->sku} {$p->title}");
 
-            $record = ['ean' => $p->ean, 'title' => mb_substr($p->title, 0, 500), 'b2b_price' => $p->b2b_price, 'batch' => $batch];
+            $record = ['ean' => $p->ean, 'title' => mb_substr($p->title, 0, 500), 'b2b_price' => $p->b2b_price, 'batch' => $batch,
+                'category_path' => mb_substr($p->category_path, 0, 500)];
             try {
                 $problem = $this->validate($p);
                 if ($problem !== null) {
@@ -272,6 +275,7 @@ class DropXlImportService
                     DropxlImport::updateOrCreate(['sku' => $p->sku], $record + [
                         'status' => 'created', 'shopify_product_id' => $created['product_id'],
                         'shopify_variant_id' => $created['variant_id'], 'price' => $quote['price'], 'message' => null,
+                        'last_stock' => max(0, (int) $p->stock), 'synced_at' => now(),
                     ]);
                     $st['created']++;
                 }

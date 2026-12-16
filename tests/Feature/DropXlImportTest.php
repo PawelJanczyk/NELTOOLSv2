@@ -35,6 +35,7 @@ class DropXlImportTest extends TestCase
 
     private function fakeShopify(array $existingSkus = []): void
     {
+        DropxlSetting::current()->update(['import_mode' => 'all']);
         config([
             'neltools.shopify.shop_domain' => 'test.myshopify.com',
             'neltools.shopify.admin_access_token' => 'shpat_test',
@@ -136,7 +137,7 @@ class DropXlImportTest extends TestCase
         $this->fakeShopify();
 
         $this->admin()->get('/dropxl/import')->assertOk()
-            ->assertSee('Wyślij 10 produktów testowo')->assertSee('nie są publikowane w żadnym kanale', false)->assertSee('Szafka 1');
+            ->assertSee('Wyślij do Shopify (jako szkice)')->assertSee('nie są publikowane w żadnym kanale', false)->assertSee('Szafka 1');
 
         $this->admin()->post('/dropxl/import')->assertRedirect('/dropxl/import');
         $this->assertSame(1, DropxlImport::where('status', 'created')->count());

@@ -53,3 +53,20 @@ Schedule::command('dropxl:catalog --queued')
 Schedule::call(function (): void {
     \Illuminate\Support\Facades\Cache::forever(\App\Services\DropXl\DropXlCatalogService::SCHEDULER_KEY, now()->timestamp);
 })->everyMinute()->name('neltools-heartbeat');
+
+// DropXL: stany i ceny produktów już wysłanych do Shopify — co N godzin (ustawienie w panelu, domyślnie 3).
+Schedule::command('dropxl:offer')
+    ->hourlyAt(20)
+    ->withoutOverlapping(55)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            $every = max(1, (int) (\App\Models\DropxlSetting::current()->offer_every_hours ?: 3));
+
+            return now()->hour % $every === 0
+                && app(\App\Services\DropXl\DropXlOfferSync::class)->isConfigured()
+                && \App\Models\DropxlImport::where('status', 'created')->exists();
+        } catch (\Throwable) {
+            return false;
+        }
+    });

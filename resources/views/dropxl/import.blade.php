@@ -3,7 +3,7 @@
 @section('content')
 <h1>DropXL — import do Shopify</h1>
 @include('dropxl._tabs')
-<p class="sub">Próbny import: 10 produktów z wybranych kategorii (po filtrach z zakładki „Ceny i filtry”), po kolei z każdej kategorii.</p>
+<p class="sub">Produkty trafiają do Shopify partiami, po filtrach z zakładki „Ceny i filtry”, po kolei z każdej kategorii.</p>
 
 <div class="panel" style="border-left:4px solid var(--accent)">
     <strong>Bezpiecznie dla Google Merchant:</strong> produkty trafiają do Shopify jako <strong>szkice</strong>
@@ -29,10 +29,19 @@
             <p class="muted" id="imp-current" style="margin-top:8px"></p>
         </div>
         <div @if($running) hidden @endif>
-            <form method="POST" action="{{ route('dropxl.import.run') }}">
+            <form method="POST" action="{{ route('dropxl.import.mode') }}" style="margin-bottom:10px">
                 @csrf
-                <input type="hidden" name="limit" value="10">
-                <button type="submit" class="btn" @disabled($blocker || count($next) === 0)>Wyślij 10 produktów testowo (jako szkice)</button>
+                <label><input type="radio" name="import_mode" value="picked" @checked($mode !== 'all') onchange="this.form.submit()">
+                    tylko produkty zaznaczone w „Pobranych produktach” (<strong>{{ number_format($pickedTotal, 0, ',', ' ') }}</strong>)</label><br>
+                <label><input type="radio" name="import_mode" value="all" @checked($mode === 'all') onchange="this.form.submit()">
+                    wszystkie produkty z wybranych kategorii</label>
+            </form>
+            <form method="POST" action="{{ route('dropxl.import.run') }}" class="row-actions">
+                @csrf
+                <select name="limit">
+                    @foreach([10, 50, 100, 250] as $l)<option value="{{ $l }}">{{ $l }} produktów</option>@endforeach
+                </select>
+                <button type="submit" class="btn" @disabled($blocker || count($next) === 0)>Wyślij do Shopify (jako szkice)</button>
             </form>
             @if(($status['state'] ?? '') === 'completed')
                 <p class="muted" style="margin-bottom:0">Ostatnio: utworzono {{ $status['created'] }}, pominięto {{ $status['skipped'] }}, błędy {{ $status['failed'] }}.</p>
@@ -42,6 +51,36 @@
             <p class="muted">W Shopify znajdziesz je w Produkty → filtr „Wersja robocza” albo po tagu <code>{{ \App\Services\DropXl\DropXlImportService::TAG }}</code>.</p>
         </div>
     </div>
+    <div class="panel">
+        <h2 style="margin-top:0">Stany i ceny</h2>
+        <form method="POST" action="{{ route('dropxl.offer.interval') }}" style="margin-bottom:8px">
+            @csrf
+            Aktualizuj co
+            <select name="offer_every_hours" onchange="this.form.submit()">
+                @foreach([1, 2, 3, 4, 6, 12] as $h)<option value="{{ $h }}" @selected($offerEvery === $h)>{{ $h }} h{{ $h === 3 ? ' (zalecane)' : '' }}</option>@endforeach
+            </select>
+        </form>
+        <p class="muted" style="margin-top:0">Pobieramy plik stanów i cen DropXL (ok. 18 MB) i wysyłamy do Shopify tylko to, co się zmieniło.
+            Stan 0 = produkt zostaje jako wyprzedany. Zniknął z oferty = stan 0 i szkic. Nic nie kasujemy.</p>
+        @php($os = $offer['state'] ?? 'idle')
+        @if($os === 'completed')
+            <p style="margin:0 0 8px">Ostatnio {{ $offer['finished_at'] ?? '' }}: zmienione stany {{ $offer['stock_changed'] }}, ceny {{ $offer['price_changed'] }}, do szkicu {{ $offer['to_draft'] }}, wróciło {{ $offer['back'] }}, błędy {{ $offer['errors'] }}.</p>
+        @elseif($os === 'failed')
+            <p style="margin:0 0 8px">Ostatnia aktualizacja przerwana {{ $offer['finished_at'] ?? '' }}: {{ $offer['error'] ?? '' }}</p>
+        @elseif($os === 'running')
+            <p style="margin:0 0 8px"><strong>Trwa…</strong> {{ $offer['done'] ?? 0 }} / {{ $offer['total'] ?? '?' }}</p>
+        @else
+            <p class="muted" style="margin:0 0 8px">Jeszcze nie uruchomiono.</p>
+        @endif
+        <form method="POST" action="{{ route('dropxl.offer') }}">
+            @csrf
+            <button type="submit" class="btn secondary" @disabled($blocker || ! $offerConfigured)>Aktualizuj stany i ceny teraz</button>
+            @unless($offerConfigured)<span class="muted">— brak linku do pliku stanów (zakładka 1)</span>@endunless
+        </form>
+    </div>
+</div>
+
+<div class="grid cols-2">
     <div class="panel">
         <h2 style="margin-top:0">Podsumowanie</h2>
         <table>
