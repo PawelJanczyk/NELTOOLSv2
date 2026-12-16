@@ -198,4 +198,49 @@ class DropXlPicksAndOfferTest extends TestCase
         $this->assertSame(6, DropxlSetting::current()->offer_every_hours);
         $this->admin()->post('/dropxl/stany/czestotliwosc', ['offer_every_hours' => 5])->assertSessionHasErrors('offer_every_hours');
     }
+
+    public function test_picked_products_ignore_filters_and_leave_selection_after_import(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => true]);
+        DropxlSetting::current()->update(['min_stock' => 50, 'exclude_pallet' => true]);   // filtry, które wcześniej po cichu wycinały zaznaczone
+        $this->product('1', 'Meble > Łóżka', ['stock' => 5]);
+        $this->product('2', 'Meble > Łóżka', ['parcel_or_pallet' => 'pallet']);
+        $this->product('3', 'Meble > Łóżka', ['ean' => null]);                            // trwale pominięty (brak EAN)
+        $this->product('4', 'Meble > Łóżka');                                             // niezaznaczony
+        foreach (['1', '2', '3'] as $sku) {
+            DropxlPick::create(['sku' => $sku]);
+        }
+        DropxlImport::create(['sku' => '5', 'title' => 'Błąd', 'status' => 'failed', 'batch' => 1]);
+        $this->product('5', 'Meble > Łóżka');
+        DropxlPick::create(['sku' => '5']);                                               // poprzednio błąd -> ponowna próba, na końcu
+
+        $svc = app(DropXlImportService::class);
+        $this->assertSame(['1', '2', '3', '5'], array_column($svc->nextCandidates(10), 'sku'));
+        $this->assertSame(4, $svc->pickedWaiting());
+
+        config(['neltools.shopify.shop_domain' => 'test.myshopify.com', 'neltools.shopify.admin_access_token' => 'shpat_test',
+            'neltools.shopify.location_id' => 'gid://shopify/Location/1', 'neltools.shopify.enable_writes' => true]);
+        Http::fake(['test.myshopify.com/*' => function ($request) {
+            $q = $request->data()['query'] ?? '';
+            if (str_contains($q, 'productSet')) {
+                return Http::response(['data' => ['productSet' => ['product' => ['id' => 'gid://shopify/Product/1', 'handle' => 'x',
+                    'variants' => ['nodes' => [['id' => 'gid://shopify/ProductVariant/1']]]], 'userErrors' => []]]]);
+            }
+            if (str_contains($q, 'productVariants')) {
+                return Http::response(['data' => ['productVariants' => ['nodes' => []]]]);
+            }
+
+            return Http::response(['data' => ['publications' => ['nodes' => []], 'publishablePublish' => ['userErrors' => []],
+                'productUpdate' => ['userErrors' => []], 'collections' => ['pageInfo' => ['hasNextPage' => false], 'nodes' => []]]]);
+        }]);
+        $st = $svc->importBatch(10);
+
+        $this->assertSame(3, $st['created']);
+        $this->assertSame(1, $st['skipped']);
+        $this->assertSame([], DropxlPick::pluck('sku')->all());   // wszystkie zaimportowane / pominięte zniknęły z zaznaczonych
+        $this->assertSame(0, $svc->pickedWaiting());
+
+        $this->admin()->get('/dropxl/import')->assertOk()->assertSee('Dlaczego nie wszystkie weszły')->assertSee('Brak poprawnego kodu EAN');
+        $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('w sklepie')->assertSee('pominięty');
+    }
 }

@@ -55,7 +55,7 @@
             <form method="POST" action="{{ route('dropxl.import.mode') }}" style="margin-bottom:10px">
                 @csrf
                 <label><input type="radio" name="import_mode" value="picked" @checked($mode !== 'all') onchange="this.form.submit()">
-                    tylko produkty zaznaczone w „Pobranych produktach” (<strong>{{ number_format($pickedTotal, 0, ',', ' ') }}</strong>)</label><br>
+                    tylko produkty zaznaczone w „Pobranych produktach” — czeka na import: <strong>{{ number_format($pickedWaiting, 0, ',', ' ') }}</strong></label><br>
                 <label><input type="radio" name="import_mode" value="all" @checked($mode === 'all') onchange="this.form.submit()">
                     wszystkie produkty z wybranych kategorii</label>
             </form>
@@ -112,6 +112,19 @@
             <tr><td class="muted">Pominięte (duplikat / brak danych)</td><td class="num-mono">{{ $counts['skipped'] ?? 0 }}</td></tr>
             <tr><td class="muted">Błędy</td><td class="num-mono">{{ $counts['failed'] ?? 0 }}</td></tr>
         </table>
+    </div>
+    <div class="panel">
+        <h2 style="margin-top:0">Dlaczego nie wszystkie weszły</h2>
+        @if($skipReasons)
+            <table>
+                @foreach($skipReasons as $reason => $n)
+                    <tr><td>{{ $reason }}</td><td class="num-mono">{{ $n }}</td></tr>
+                @endforeach
+            </table>
+            <p class="muted" style="margin-bottom:0">Zaimportowane i trwale pominięte same znikają z zaznaczonych. Szczegóły każdego produktu — w historii na dole.</p>
+        @else
+            <p class="muted" style="margin:0">Na razie nic nie pominięto.</p>
+        @endif
     </div>
 </div>
 

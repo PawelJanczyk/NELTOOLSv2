@@ -223,6 +223,8 @@ class DropXlController extends Controller
             'newStatus' => $import->publishesActive() ? 'active' : 'draft',
             'channels' => $import->channelNames(),
             'pickedTotal' => DropxlPick::count(),
+            'pickedWaiting' => $import->pickedWaiting(),
+            'skipReasons' => $this->skipReasons(),
             'offer' => app(\App\Services\DropXl\DropXlOfferSync::class)->status(),
             'offerEvery' => (int) (DropxlSetting::current()->offer_every_hours ?: 3),
             'offerConfigured' => app(\App\Services\DropXl\DropXlOfferSync::class)->isConfigured(),
@@ -270,6 +272,24 @@ class DropXlController extends Controller
      * Wiersze tabeli „kategoria DropXL → kategoria Shopify / kolekcja / tagi”:
      * wybrane kategorie i ich podkategorie (do 3. poziomu), które mają pobrane produkty.
      */
+    /** Powody pominięcia / błędów, zgrupowane: powód => liczba. */
+    private function skipReasons(): array
+    {
+        $out = [];
+        foreach (DropxlImport::whereIn('status', ['skipped', 'failed'])->get(['status', 'message']) as $i) {
+            $m = (string) $i->message;
+            $reason = match (true) {
+                $i->status === 'failed' => 'Błąd Shopify (spróbujemy ponownie przy następnym imporcie)',
+                str_starts_with($m, 'Już jest w sklepie') => 'Już jest w sklepie (to samo SKU lub EAN) — bez duplikatu',
+                default => $m ?: 'Inny powód',
+            };
+            $out[$reason] = ($out[$reason] ?? 0) + 1;
+        }
+        arsort($out);
+
+        return $out;
+    }
+
     private function categoryRows(): array
     {
         $taxonomy = app(\App\Services\DropXl\DropXlTaxonomy::class);
