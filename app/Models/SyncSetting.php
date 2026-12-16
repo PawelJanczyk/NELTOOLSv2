@@ -24,6 +24,8 @@ class SyncSetting extends Model
         'price_report_threshold' => 'float',
         'set_stock_zero_for_missing' => 'boolean',
         'draft_missing_products' => 'boolean',
+        'auto_activate_drafts' => 'boolean',
+        'auto_activate_above' => 'integer',
         'archive_missing_auto' => 'boolean',
         'schedule_enabled' => 'boolean',
     ];
