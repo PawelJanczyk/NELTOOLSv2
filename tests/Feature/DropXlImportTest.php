@@ -156,6 +156,15 @@ class DropXlImportTest extends TestCase
             ->assertJson(['state' => 'completed', 'created' => 1, 'kind' => 'import'])
             ->assertJsonPath('recent.0.sku', '1')->assertJsonPath('recent.0.result', 'created');
 
+        // raport po imporcie
+        $report = \App\Models\DropxlReport::latest('id')->first();
+        $this->assertSame('import', $report->kind);
+        $this->assertSame('created', $report->items[0]['result']);
+        $this->admin()->get('/dropxl/import')->assertSee('Zobacz raport');
+        $this->admin()->get('/dropxl/raporty')->assertOk()->assertSee('Import produktów')->assertSee('dodano 1');
+        $this->admin()->get('/dropxl/raporty/'.$report->id)->assertOk()->assertSee('Szafka 1')->assertSee('✓ dodany')->assertSee('admin.shopify.com', false);
+        $this->admin()->get('/dropxl/raporty/'.$report->id.'?wynik=failed')->assertOk()->assertSee('Brak pozycji');
+
         $this->admin()->post('/dropxl/import/status-nowych', ['new_status' => 'draft'])->assertRedirect('/dropxl/import');
         $this->admin()->get('/dropxl/import')->assertOk()->assertSee('Wyślij do Shopify (jako szkice)');
     }

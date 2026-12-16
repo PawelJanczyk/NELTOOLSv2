@@ -319,8 +319,13 @@ class DropXlImportService
     }
 
     /** Dopisuje pozycję do listy „ostatnio przetworzone” (max 15, najnowsze na górze). */
-    private function pushRecent(array &$st, string $sku, ?string $title, string $result, ?string $message = null): void
+    /** @var array<int, array<string, mixed>> pełna lista do raportu */
+    private array $reportItems = [];
+
+    private function pushRecent(array &$st, string $sku, ?string $title, string $result, ?string $message = null, ?string $productId = null): void
     {
+        $this->reportItems[] = ['sku' => $sku, 'title' => mb_substr((string) $title, 0, 200), 'result' => $result,
+            'message' => $message ? mb_substr($message, 0, 500) : null, 'product_id' => $productId];
         array_unshift($st['recent'], ['sku' => $sku, 'title' => mb_substr((string) $title, 0, 140), 'result' => $result,
             'message' => $message ? mb_substr($message, 0, 220) : null]);
         $st['recent'] = array_slice($st['recent'], 0, 15);
@@ -334,6 +339,7 @@ class DropXlImportService
             throw new RuntimeException($reason);
         }
         $rows = DropxlImport::where('status', 'created')->whereNotNull('shopify_product_id')->whereNull('missing_since')->orderBy('id')->get();
+        $this->reportItems = [];
         $st = ['state' => 'running', 'kind' => 'activate', 'limit' => $rows->count(), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
             'current' => null, 'recent' => [], 'started' => time()];
         $this->saveStatus($st);
@@ -349,10 +355,10 @@ class DropXlImportService
                 $problem = $this->activateAndPublish($imp->shopify_product_id);
                 $imp->update(['message' => $problem, 'shopify_status' => 'active']);
                 $st['created']++;
-                $this->pushRecent($st, $imp->sku, $imp->title, $problem ? 'warn' : 'created', $problem);
+                $this->pushRecent($st, $imp->sku, $imp->title, $problem ? 'warn' : 'activated', $problem, $imp->shopify_product_id);
             } catch (Throwable $e) {
                 $st['failed']++;
-                $this->pushRecent($st, $imp->sku, $imp->title, 'failed', $e->getMessage());
+                $this->pushRecent($st, $imp->sku, $imp->title, 'failed', $e->getMessage(), $imp->shopify_product_id);
             }
             $st['done']++;
             $this->saveStatus($st);
@@ -361,6 +367,7 @@ class DropXlImportService
             $st['state'] = 'completed';
         }
         $st['current'] = null;
+        $st['report_id'] = $this->saveReport($st);
         $this->saveStatus($st);
 
         return $st;
@@ -379,6 +386,7 @@ class DropXlImportService
         $batch = (int) DropxlImport::max('batch') + 1;
         $active = $this->publishesActive($settings);
         $candidates = $this->nextCandidates($limit);
+        $this->reportItems = [];
         $st = ['state' => 'running', 'kind' => 'import', 'limit' => count($candidates), 'done' => 0, 'created' => 0, 'skipped' => 0, 'failed' => 0,
             'batch' => $batch, 'current' => null, 'recent' => [], 'started' => (int) ($this->status()['started'] ?? time()), 'active' => $active];
         $this->saveStatus($st);
@@ -410,7 +418,7 @@ class DropXlImportService
                         'message' => 'Już jest w sklepie: „'.mb_substr($existing['title'], 0, 120).'” ('.$existing['status'].') — nie tworzę duplikatu.',
                     ]);
                     $st['skipped']++;
-                    $this->pushRecent($st, $p->sku, $p->title, 'skipped', 'Już jest w sklepie — bez duplikatu.');
+                    $this->pushRecent($st, $p->sku, $p->title, 'skipped', 'Już jest w sklepie — bez duplikatu.', $existing['product_id']);
                 } else {
                     $quote = $this->pricing->quote($p->b2b_price, $p->webshop_price, $settings, $this->pricing->markupForPath($p->category_path, $overrides));
                     $created = $this->shopify->createProduct($this->payload($p, $settings, $quote['price'], $active));
@@ -422,7 +430,7 @@ class DropXlImportService
                         'shopify_status' => $active ? 'active' : 'draft',
                     ]);
                     $st['created']++;
-                    $this->pushRecent($st, $p->sku, $p->title, $warning ? 'warn' : 'created', $warning);
+                    $this->pushRecent($st, $p->sku, $p->title, $warning ? 'warn' : 'created', $warning, $created['product_id']);
                 }
             } catch (Throwable $e) {
                 DropxlImport::updateOrCreate(['sku' => $p->sku], $record + ['status' => 'failed', 'message' => mb_substr($e->getMessage(), 0, 2000)]);
@@ -441,6 +449,7 @@ class DropXlImportService
             $st['state'] = 'completed';
         }
         $st['current'] = null;
+        $st['report_id'] = $this->saveReport($st);
         $this->saveStatus($st);
 
         return $st;
@@ -499,6 +508,17 @@ class DropXlImportService
             'weight_kg' => $p->weight > 0 ? (float) $p->weight : null,
             'collection_ids' => $collection ? [$collection] : [],
         ];
+    }
+
+    private function saveReport(array $st): ?int
+    {
+        try {
+            $summary = array_intersect_key($st, array_flip(['limit', 'done', 'created', 'skipped', 'failed', 'batch', 'active']));
+
+            return \App\Models\DropxlReport::record($st['kind'] ?? 'import', $st['state'], $st['started'] ?? null, $summary, $this->reportItems)->id;
+        } catch (Throwable) {
+            return null; // raport nie może zepsuć importu
+        }
     }
 
     private function saveStatus(array $status): void
