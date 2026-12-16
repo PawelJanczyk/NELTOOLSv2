@@ -90,6 +90,7 @@ class DropXlFeedReader
                     'size' => $this->scrubber->text(mb_substr($get('Size'), 0, 191) ?: null),
                     'delivery_days' => $get('estimated_total_delivery_time') !== '' ? (int) $get('estimated_total_delivery_time') : null,
                     'images' => $images,
+                    'gpsr_url' => $this->scrubber->gpsrUrl($get('HTML_description') ?: $get('Description')),
                     'description_html' => $this->scrubber->html($get('HTML_description') ?: ($get('Description') ?: null)) ?: null,
                     'properties_html' => $this->scrubber->html($get('Properties') ?: null) ?: null,
                     'link' => mb_substr($get('Link'), 0, 500) ?: null,

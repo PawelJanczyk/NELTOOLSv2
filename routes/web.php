@@ -46,6 +46,7 @@ Route::middleware('admin')->group(function () {
     Route::get('/dropxl/postep', [DropXlController::class, 'status'])->name('dropxl.status');
     Route::post('/dropxl/anuluj', [DropXlController::class, 'cancel'])->name('dropxl.cancel');
     Route::post('/dropxl/zrodlo', [DropXlController::class, 'saveSources'])->name('dropxl.sources');
+    Route::post('/dropxl/gpsr', [DropXlController::class, 'saveGpsr'])->name('dropxl.gpsr');
     Route::get('/dropxl/produkty', [DropXlController::class, 'products'])->name('dropxl.products');
     Route::get('/dropxl/ceny', [DropXlController::class, 'prices'])->name('dropxl.prices');
     Route::post('/dropxl/ceny', [DropXlController::class, 'savePrices'])->name('dropxl.prices.save');

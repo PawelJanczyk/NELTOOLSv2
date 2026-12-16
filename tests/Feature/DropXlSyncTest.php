@@ -163,7 +163,21 @@ class DropXlSyncTest extends TestCase
         $this->assertSame('Szafka RTV', $p->title);
         $this->assertNull($p->brand);
         $this->assertSame('<p>Szafka.</p>', $p->description_html);
+        $this->assertSame('https://vdxl.im/gpsr.pdf', $p->gpsr_url);
 
         $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('żaden pobrany produkt nie zawiera nazwy hurtowni');
+    }
+
+    public function test_gpsr_footer_is_small_and_uses_manufacturer_from_panel(): void
+    {
+        $this->admin()->post('/dropxl/gpsr', ['gpsr_manufacturer' => "Firma X B.V.\nUlica 1, Holandia"])->assertRedirect('/dropxl/produkty');
+        $s = DropxlSetting::current();
+        $p = new \App\Models\DropxlProduct(['gpsr_url' => 'https://vdxl.im/gpsr.pdf']);
+        $html = app(\App\Services\DropXl\DropXlGpsr::class)->footerHtml($p, $s);
+
+        $this->assertStringContainsString('font-size:11px', $html);
+        $this->assertStringContainsString('Producent: Firma X B.V.<br>', $html);
+        $this->assertStringContainsString('href="https://vdxl.im/gpsr.pdf"', $html);
+        $this->assertSame('', app(\App\Services\DropXl\DropXlGpsr::class)->footerHtml(new \App\Models\DropxlProduct(), $s->fill(['gpsr_manufacturer' => null])));
     }
 }

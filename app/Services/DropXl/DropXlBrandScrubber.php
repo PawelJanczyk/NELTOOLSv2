@@ -57,6 +57,26 @@ class DropXlBrandScrubber
         return trim($h);
     }
 
+    /**
+     * Link do karty bezpieczeństwa GPSR z oryginalnego opisu (przed czyszczeniem).
+     * Zachowujemy go osobno — trafi do małej sekcji GPSR na dole strony produktu.
+     */
+    public function gpsrUrl(?string $html): ?string
+    {
+        if ($html === null || $html === '') {
+            return null;
+        }
+        if (preg_match_all('#<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>#isu', $html, $m, PREG_SET_ORDER)) {
+            foreach ($m as [, $href, $text]) {
+                if (preg_match('/gpsr/i', $text.' '.$href) && preg_match('#^https://#i', $href)) {
+                    return mb_substr(html_entity_decode($href), 0, 500);
+                }
+            }
+        }
+
+        return null;
+    }
+
     /** Krótkie pola tekstowe (kolor, rozmiar, marka). */
     public function text(?string $value): ?string
     {
