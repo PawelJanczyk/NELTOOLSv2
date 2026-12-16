@@ -217,7 +217,82 @@ class DropXlController extends Controller
             'imports' => DropxlImport::latest('id')->paginate(50),
             'counts' => DropxlImport::selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
             'gpsrMissing' => ! DropxlSetting::current()->gpsr_manufacturer,
+            'categoryRows' => $this->categoryRows(),
         ]);
+    }
+
+    /**
+     * Wiersze tabeli „kategoria DropXL → kategoria Shopify / kolekcja / tagi”:
+     * wybrane kategorie i ich podkategorie (do 3. poziomu), które mają pobrane produkty.
+     */
+    private function categoryRows(): array
+    {
+        $taxonomy = app(\App\Services\DropXl\DropXlTaxonomy::class);
+        $stats = DropxlProduct::query()
+            ->selectRaw('category_path, google_category_id, count(*) as n')
+            ->groupBy('category_path', 'google_category_id')->get();
+        $selected = DropxlCategory::where('selected', true)->pluck('path')->all();
+        $rows = [];
+        foreach (DropxlCategory::orderBy('path')->get() as $c) {
+            $inSelection = false;
+            foreach ($selected as $s) {
+                if ($c->path === $s || str_starts_with($c->path, $s.' > ')) {
+                    $inSelection = true;
+                    break;
+                }
+            }
+            if (! $inSelection) {
+                continue;
+            }
+            $count = 0;
+            $google = [];
+            foreach ($stats as $st) {
+                if ($st->category_path === $c->path || str_starts_with($st->category_path, $c->path.' > ')) {
+                    $count += $st->n;
+                    $google[$st->google_category_id] = ($google[$st->google_category_id] ?? 0) + $st->n;
+                }
+            }
+            if ($count === 0) {
+                continue;
+            }
+            arsort($google);
+            $names = [];
+            foreach (array_slice(array_keys($google), 0, 3) as $g) {
+                $names[] = $taxonomy->name($taxonomy->shopifyCategoryFor((string) $g)) ?? 'brak dopasowania (wyszukiwanie po nazwie)';
+            }
+            $rows[] = ['category' => $c, 'count' => $count, 'shopify' => array_values(array_unique($names)), 'more' => max(0, count($google) - 3)];
+        }
+
+        return $rows;
+    }
+
+    public function saveCollections(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'collection' => ['array'], 'collection.*' => ['nullable', 'string', 'max:255'],
+            'tags' => ['array'], 'tags.*' => ['nullable', 'string', 'max:500'],
+        ]);
+        foreach ($data['collection'] ?? [] as $id => $title) {
+            DropxlCategory::whereKey((int) $id)->update([
+                'collection_title' => trim((string) $title) ?: null,
+                'extra_tags' => trim((string) ($data['tags'][$id] ?? '')) ?: null,
+            ]);
+        }
+
+        return redirect()->route('dropxl.import')->with('status', 'Zapisano kolekcje i tagi dla kategorii.');
+    }
+
+    public function repairImported(DropXlImportService $import): RedirectResponse
+    {
+        @set_time_limit(300);
+        try {
+            $r = $import->repairCreated();
+        } catch (\Throwable $e) {
+            return redirect()->route('dropxl.import')->withErrors(['import' => $e->getMessage()]);
+        }
+
+        return redirect()->route('dropxl.import')->with('status',
+            "Uzupełniono {$r['updated']} szkiców (kategoria, waga, kolekcja)".($r['failed'] ? ", błędy: {$r['failed']}" : '').($r['missing'] ? ", brak w katalogu: {$r['missing']}" : '').'.');
     }
 
     public function runImport(Request $request, DropXlImportService $import, DropXlCatalogService $catalog): RedirectResponse

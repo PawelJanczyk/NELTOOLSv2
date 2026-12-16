@@ -35,7 +35,128 @@ class DropXlImportService
         private readonly DropXlPricing $pricing,
         private readonly DropXlBrandScrubber $scrubber,
         private readonly DropXlGpsr $gpsr,
+        private readonly DropXlTaxonomy $taxonomy,
     ) {
+    }
+
+    /** @var array<string, string>|null  kolekcje ręczne: tytuł (małe litery) => gid */
+    private ?array $manualCollections = null;
+
+    /** @var array<string, array{collection: ?string, tags: array<int,string>}>|null */
+    private ?array $categoryRules = null;
+
+    /**
+     * Kolekcja i dodatkowe tagi dla ścieżki kategorii: najbardziej szczegółowa wybrana kategoria-przodek z ustawieniem.
+     *
+     * @return array{collection: ?string, tags: array<int,string>}
+     */
+    public function rulesForPath(string $categoryPath): array
+    {
+        $this->categoryRules ??= \App\Models\DropxlCategory::query()
+            ->where(fn ($q) => $q->whereNotNull('collection_title')->orWhereNotNull('extra_tags'))
+            ->get(['path', 'collection_title', 'extra_tags'])
+            ->mapWithKeys(fn ($c) => [$c->path => [
+                'collection' => $c->collection_title ? trim($c->collection_title) : null,
+                'tags' => array_values(array_filter(array_map('trim', explode(',', (string) $c->extra_tags)))),
+            ]])->all();
+
+        $collection = null;
+        $tags = [];
+        $bestC = -1;
+        $bestT = -1;
+        foreach ($this->categoryRules as $path => $r) {
+            if ($categoryPath !== $path && ! str_starts_with($categoryPath, $path.' > ')) {
+                continue;
+            }
+            if ($r['collection'] && strlen($path) > $bestC) {
+                $collection = $r['collection'];
+                $bestC = strlen($path);
+            }
+            if ($r['tags'] && strlen($path) > $bestT) {
+                $tags = $r['tags'];
+                $bestT = strlen($path);
+            }
+        }
+
+        return ['collection' => $collection, 'tags' => $tags];
+    }
+
+    /** gid kolekcji ręcznej o danym tytule — tworzona, jeśli jej nie ma. */
+    private function collectionId(?string $title): ?string
+    {
+        if (! $title) {
+            return null;
+        }
+        $this->manualCollections ??= $this->shopify->fetchManualCollections();
+        $key = mb_strtolower($title);
+        if (! isset($this->manualCollections[$key])) {
+            $this->manualCollections[$key] = $this->shopify->createCollection($title);
+        }
+
+        return $this->manualCollections[$key];
+    }
+
+    /** Kategoria Shopify dla produktu: z kategorii Google podanej przez DropXL, awaryjnie wyszukiwanie po nazwie. */
+    public function categoryFor(DropxlProduct $p): ?string
+    {
+        $id = $this->taxonomy->shopifyCategoryFor($p->google_category_id);
+        if ($id !== null) {
+            return $id;
+        }
+        $segments = explode(' > ', $p->category_path);
+        try {
+            return $this->shopify->suggestTaxonomyCategory((string) end($segments));
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Uzupełnia już utworzone szkice o kategorię, wagę, typ i kolekcję (np. po zmianie zasad).
+     *
+     * @return array{updated: int, failed: int, missing: int}
+     */
+    public function repairCreated(?callable $log = null): array
+    {
+        if ($reason = $this->blocker()) {
+            throw new RuntimeException($reason);
+        }
+        $out = ['updated' => 0, 'failed' => 0, 'missing' => 0];
+        foreach (DropxlImport::where('status', 'created')->whereNotNull('shopify_product_id')->get() as $imp) {
+            $p = DropxlProduct::where('sku', $imp->sku)->first();
+            if ($p === null) {
+                $out['missing']++;
+                continue;
+            }
+            try {
+                $rules = $this->rulesForPath($p->category_path);
+                $collection = $this->collectionId($rules['collection']);
+                $this->shopify->updateProductDetails($imp->shopify_product_id, $this->categoryFor($p),
+                    $this->productType($p), $collection ? [$collection] : []);
+                if ($rules['tags']) {
+                    $this->shopify->addProductTags($imp->shopify_product_id, $rules['tags']);
+                }
+                if ($p->weight > 0 && $imp->shopify_variant_id) {
+                    $this->shopify->updateVariantWeight($imp->shopify_product_id, $imp->shopify_variant_id, (float) $p->weight);
+                }
+                $imp->update(['message' => 'Uzupełniono kategorię, wagę i kolekcję '.now()->format('d.m H:i').'.']);
+                $out['updated']++;
+                $log && $log("✓ {$imp->sku}");
+            } catch (Throwable $e) {
+                $imp->update(['message' => 'Uzupełnianie nieudane: '.mb_substr($e->getMessage(), 0, 1500)]);
+                $out['failed']++;
+            }
+        }
+
+        return $out;
+    }
+
+    /** Typ produktu: najbardziej szczegółowa kategoria DropXL (po polsku). */
+    public function productType(DropxlProduct $p): ?string
+    {
+        $segments = explode(' > ', $p->category_path);
+
+        return end($segments) ?: null;
     }
 
     /** Czy można wysyłać do Shopify (konfiguracja + włączone zapisy). Zwraca powód blokady albo null. */
@@ -199,15 +320,8 @@ class DropXlImportService
         }
         $body .= $this->gpsr->footerHtml($p, $settings);
 
-        $segments = explode(' > ', $p->category_path);
-        $productType = end($segments) ?: null;
-
-        $categoryId = null;
-        try {
-            $categoryId = $productType ? $this->shopify->suggestTaxonomyCategory($productType) : null;
-        } catch (Throwable) {
-            $categoryId = null;
-        }
+        $rules = $this->rulesForPath($p->category_path);
+        $collection = $this->collectionId($rules['collection']);
 
         // Celowo NIE wywołujemy publishProduct — produkt nie trafia do żadnego kanału sprzedaży.
         return [
@@ -215,8 +329,8 @@ class DropXlImportService
             'body_html' => $body,
             'vendor' => 'NELHOME.pl',
             'supplier' => self::SUPPLIER,
-            'product_type' => $productType,
-            'tags' => [self::TAG],
+            'product_type' => $this->productType($p),
+            'tags' => array_values(array_unique(array_merge([self::TAG], $rules['tags']))),
             'status' => 'DRAFT',          // szkic: niewidoczny w sklepie i w Google
             'sku' => $p->sku,
             'barcode' => $p->ean,
@@ -224,7 +338,9 @@ class DropXlImportService
             'compare_at_price' => null,
             'inventory' => max(0, (int) $p->stock),
             'images' => $p->images ?? [],
-            'category_id' => $categoryId,
+            'category_id' => $this->categoryFor($p),
+            'weight_kg' => $p->weight > 0 ? (float) $p->weight : null,
+            'collection_ids' => $collection ? [$collection] : [],
         ];
     }
 

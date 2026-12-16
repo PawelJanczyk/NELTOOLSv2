@@ -52,6 +52,41 @@
     </div>
 </div>
 
+<form method="POST" action="{{ route('dropxl.import.collections') }}" class="panel">
+    @csrf
+    <div class="row-actions" style="justify-content:space-between">
+        <h2 style="margin:0">Gdzie trafią produkty</h2>
+        <button type="submit" class="btn secondary">Zapisz</button>
+    </div>
+    <p class="muted">Kategoria Shopify przypisuje się sama (z kategorii Google podanej przez DropXL) — dzięki niej produkty trafiają do Twoich
+        kolekcji automatycznych (np. „Stoliki kawowe”, „Szafy i garderoby”). Dodatkowo możesz wskazać kolekcję ręczną (jeśli nie istnieje, zostanie utworzona — ukryta, dopóki jej nie opublikujesz)
+        i tagi. Ustawienie kategorii nadrzędnej obejmuje podkategorie; bardziej szczegółowe wygrywa.</p>
+    <table>
+        <tr><th>Kategoria DropXL</th><th>Produktów</th><th>Kategoria Shopify</th><th>Kolekcja ręczna</th><th>Tagi (po przecinku)</th></tr>
+        @forelse($categoryRows as $r)
+            <tr>
+                <td style="padding-left:{{ ($r['category']->level - 1) * 18 }}px">{{ $r['category']->name }}</td>
+                <td class="num-mono">{{ $r['count'] }}</td>
+                <td class="muted" style="font-size:.88em">{{ implode(' · ', $r['shopify']) }}@if($r['more']) · +{{ $r['more'] }} innych @endif</td>
+                <td><input type="text" name="collection[{{ $r['category']->id }}]" value="{{ $r['category']->collection_title }}" placeholder="—" style="width:100%"></td>
+                <td><input type="text" name="tags[{{ $r['category']->id }}]" value="{{ $r['category']->extra_tags }}" placeholder="—" style="width:100%"></td>
+            </tr>
+        @empty
+            <tr><td colspan="5" class="muted">Brak pobranych produktów w wybranych kategoriach.</td></tr>
+        @endforelse
+    </table>
+</form>
+
+@if(($counts['created'] ?? 0) > 0)
+<div class="panel">
+    <form method="POST" action="{{ route('dropxl.import.repair') }}" class="row-actions" style="justify-content:space-between;align-items:center">
+        @csrf
+        <span>Uzupełnij już utworzone szkice ({{ $counts['created'] }}) o kategorię Shopify, wagę, typ i kolekcję według powyższych ustawień.</span>
+        <button type="submit" class="btn secondary" @disabled($blocker)>Uzupełnij szkice</button>
+    </form>
+</div>
+@endif
+
 <div class="panel">
     <h2 style="margin-top:0">Następne w kolejce ({{ count($next) }})</h2>
     @if(count($next) === 0)
