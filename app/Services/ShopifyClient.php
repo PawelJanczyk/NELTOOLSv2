@@ -606,6 +606,40 @@ class ShopifyClient
         }
     }
 
+    /**
+     * Szuka w sklepie wariantu o danym SKU albo kodzie EAN (ochrona przed duplikatami).
+     *
+     * @return array{product_id: string, title: string, status: string, sku: ?string, barcode: ?string}|null
+     */
+    public function findVariantBySkuOrBarcode(string $sku, ?string $barcode): ?array
+    {
+        $esc = static fn (string $v): string => str_replace(['\\', '"'], ['\\\\', '\\"'], $v);
+        $parts = ['sku:"'.$esc($sku).'"'];
+        if ($barcode) {
+            $parts[] = 'barcode:"'.$esc($barcode).'"';
+        }
+
+        $gql = <<<'GQL'
+        query($q: String!) {
+          productVariants(first: 5, query: $q) {
+            nodes { sku barcode product { id title status } }
+          }
+        }
+        GQL;
+        $data = $this->graphql($gql, ['q' => implode(' OR ', $parts)]);
+        foreach ($data['productVariants']['nodes'] ?? [] as $n) {
+            // wyszukiwarka Shopify bywa nieprecyzyjna — potwierdzamy dokładne dopasowanie
+            if (($n['sku'] ?? null) === $sku || ($barcode && ($n['barcode'] ?? null) === $barcode)) {
+                return [
+                    'product_id' => $n['product']['id'], 'title' => $n['product']['title'],
+                    'status' => $n['product']['status'], 'sku' => $n['sku'] ?? null, 'barcode' => $n['barcode'] ?? null,
+                ];
+            }
+        }
+
+        return null;
+    }
+
     /** Zmienia status produktu (ACTIVE / DRAFT / ARCHIVED). */
     public function setProductStatus(string $productId, string $status): array
     {

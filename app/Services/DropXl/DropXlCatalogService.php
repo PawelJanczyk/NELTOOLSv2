@@ -77,7 +77,7 @@ class DropXlCatalogService
      * żeby synchronizacja ruszyła od razu po kliknięciu (bez czekania na harmonogram).
      * Zwraca false, gdy serwer na to nie pozwala — wtedy zlecenie podejmie harmonogram.
      */
-    public function launchInBackground(): bool
+    public function launchInBackground(string $command = 'dropxl:catalog --queued', string $logName = 'dropxl-sync.log'): bool
     {
         if (! config('neltools.dropxl.background_launch', true) || app()->runningUnitTests()) {
             return false;
@@ -88,9 +88,9 @@ class DropXlCatalogService
         }
 
         $php = $this->phpBinary();
-        $log = storage_path('logs/dropxl-sync.log');
-        $cmd = sprintf('cd %s && nohup %s artisan dropxl:catalog --queued >> %s 2>&1 &',
-            escapeshellarg(base_path()), escapeshellarg($php), escapeshellarg($log));
+        $log = storage_path('logs/'.$logName);
+        $cmd = sprintf('cd %s && nohup %s artisan %s >> %s 2>&1 &',
+            escapeshellarg(base_path()), escapeshellarg($php), $command, escapeshellarg($log));
 
         try {
             exec($cmd, $out, $code);

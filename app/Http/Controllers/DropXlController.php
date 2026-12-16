@@ -3,10 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\DropxlCatalogRun;
+use App\Models\DropxlImport;
 use App\Models\DropxlCategory;
 use App\Models\DropxlProduct;
 use App\Models\DropxlSetting;
 use App\Services\DropXl\DropXlCatalogService;
+use App\Services\DropXl\DropXlImportService;
 use App\Services\DropXl\DropXlPricing;
 use App\Services\PriceCalculator;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -202,6 +204,48 @@ class DropXlController extends Controller
         }
 
         return redirect()->route('dropxl.index')->with('status', 'Zapisano źródło danych DropXL.');
+    }
+
+    /** Zakładka „Import do Shopify” — podgląd kolejnych produktów, przycisk testowego importu, historia. */
+    public function import(DropXlImportService $import): View
+    {
+        return view('dropxl.import', [
+            'blocker' => $import->blocker(),
+            'next' => $import->nextCandidates(10),
+            'status' => $import->status(),
+            'running' => $import->isRunning(),
+            'imports' => DropxlImport::latest('id')->paginate(50),
+            'counts' => DropxlImport::selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
+            'gpsrMissing' => ! DropxlSetting::current()->gpsr_manufacturer,
+        ]);
+    }
+
+    public function runImport(Request $request, DropXlImportService $import, DropXlCatalogService $catalog): RedirectResponse
+    {
+        $limit = max(1, min(10, (int) $request->input('limit', 10)));  // na razie tylko próbne partie po 10
+        if ($reason = $import->blocker()) {
+            return redirect()->route('dropxl.import')->withErrors(['import' => $reason]);
+        }
+        if ($import->isRunning()) {
+            return redirect()->route('dropxl.import')->with('status', 'Import już trwa.');
+        }
+        $import->markQueued($limit);
+        if (! $catalog->launchInBackground('dropxl:import --limit='.$limit, 'dropxl-import.log')) {
+            // serwer nie pozwala na proces w tle — 10 produktów zrobimy od razu
+            @set_time_limit(300);
+            try {
+                $import->importBatch($limit);
+            } catch (\Throwable $e) {
+                return redirect()->route('dropxl.import')->withErrors(['import' => $e->getMessage()]);
+            }
+        }
+
+        return redirect()->route('dropxl.import')->with('status', 'Import ruszył. Produkty trafiają do Shopify jako szkice, bez publikacji.');
+    }
+
+    public function importStatus(DropXlImportService $import): JsonResponse
+    {
+        return response()->json($import->status() + ['running' => $import->isRunning()]);
     }
 
     public function saveGpsr(Request $request): RedirectResponse
