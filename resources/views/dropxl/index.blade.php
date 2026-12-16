@@ -2,44 +2,58 @@
 @section('title', 'DropXL')
 @section('content')
 <h1>DropXL — wybór kategorii</h1>
-<p class="sub">Zaznacz kategorie, które chcesz sprzedawać. Ten ekran niczego nie zmienia w Shopify.
-    <a href="{{ route('dropxl.products') }}">Pobrane produkty →</a> · <a href="{{ route('dropxl.prices') }}">Ceny i filtry →</a></p>
+@include('dropxl._tabs')
+<p class="sub">Zaznacz kategorie, które chcesz sprzedawać, i kliknij „Synchronizuj”. Ten ekran niczego nie zmienia w Shopify.</p>
 
 @php($active = $lastRun && in_array($lastRun->status, ['queued', 'running'], true))
-@if($active)
-    <script>setTimeout(() => location.reload(), 15000);</script>
-@endif
 
 <div class="grid cols-2">
     <div class="panel">
         <h2 style="margin-top:0">Synchronizacja katalogu</h2>
-        @if($active)
-            @if($lastRun->status === 'queued')
-                <p><strong>Zlecona.</strong> Rusza w ciągu minuty…</p>
-            @else
-                @php($pct = min(100, (int) round(($lastRun->rows_total / max(1, $lastDone?->rows_total ?: 430000)) * 100)))
-                <p><strong>Trwa</strong> od {{ $lastRun->started_at?->format('H:i') }} — przeczytano {{ number_format($lastRun->rows_total, 0, ',', ' ') }} produktów.
-                    @if($lastRun->rows_total === 0 && $lastRun->error_message) ({{ $lastRun->error_message }}) @endif</p>
-                <div style="background:var(--panel2);border-radius:6px;height:10px;overflow:hidden"><div style="width:{{ $pct }}%;height:10px;background:var(--accent)"></div></div>
-            @endif
-            <p class="muted" style="margin-top:10px">Strona odświeża się sama co 15 sekund.</p>
-        @else
+
+        @unless($schedulerOk)
+            <div class="dxl-warn">
+                <strong>Harmonogram serwera nie działa</strong>
+                ({{ $schedulerLastSeen ? 'ostatnio '.$schedulerLastSeen->format('d.m H:i') : 'nie uruchomił się ani razu' }}).
+                Przycisk poniżej i tak uruchamia synchronizację od razu, ale do codziennego odświeżania
+                trzeba w panelu cyber_Folks (Zadania cron) dodać zadanie co minutę:
+                <code style="display:block;margin-top:6px;user-select:all">* * * * * cd {{ base_path() }} &amp;&amp; php artisan schedule:run &gt;&gt; /dev/null 2&gt;&amp;1</code>
+            </div>
+        @endunless
+
+        <div id="dxl-progress" @unless($active) hidden @endunless>
+            <p id="dxl-stage" style="margin:0 0 6px"><strong>{{ ($progress['status'] ?? null) === 'queued' ? 'Czeka na uruchomienie…' : ($progress['stage_label'] ?? 'W toku') }}</strong></p>
+            <div class="dxl-bar"><div id="dxl-bar-fill" style="width:{{ $progress['percent'] ?? 0 }}%"></div><span id="dxl-pct">{{ $progress['percent'] ?? 0 }}%</span></div>
+            <table style="margin-top:10px">
+                <tr><td class="muted">Pobrano plik</td><td class="num-mono" id="dxl-mb">—</td></tr>
+                <tr><td class="muted">Przeczytano produktów</td><td class="num-mono" id="dxl-rows">—</td></tr>
+                <tr><td class="muted">Zapisano z wybranych kategorii</td><td class="num-mono" id="dxl-stored">—</td></tr>
+                <tr><td class="muted">Czas</td><td class="num-mono" id="dxl-time">—</td></tr>
+            </table>
+            <p id="dxl-stuck" class="dxl-warn" hidden></p>
+            <div class="row-actions" style="margin-top:10px">
+                <form method="POST" action="{{ route('dropxl.sync') }}" id="dxl-retry" hidden>@csrf<button type="submit" class="btn">Uruchom teraz</button></form>
+                <form method="POST" action="{{ route('dropxl.cancel') }}">@csrf<button type="submit" class="btn secondary">Anuluj</button></form>
+            </div>
+        </div>
+
+        <div id="dxl-idle" @if($active) hidden @endif>
             <form method="POST" action="{{ route('dropxl.sync') }}">
                 @csrf
                 <button type="submit" class="btn" @disabled(! $configured)>⟳ Synchronizuj DropXL teraz</button>
             </form>
-            <p class="muted" style="margin-bottom:0">Pobiera aktualny plik z DropXL, odświeża kategorie i produkty z wybranych kategorii (kilka minut). Automatycznie także codziennie o {{ config('neltools.dropxl.catalog_time') }}. Nic nie zmienia w Shopify.</p>
-        @endif
-        @if($lastRun && ! $active)
-            <table style="margin-top:12px">
-                <tr><td class="muted">Ostatnia synchronizacja</td><td>{{ $lastRun->started_at?->format('d.m.Y H:i') }} — {{ $lastRun->status === 'completed' ? 'zakończona' : 'błąd' }}</td></tr>
-                <tr><td class="muted">Produktów w pliku</td><td class="num-mono">{{ number_format($lastRun->rows_total, 0, ',', ' ') }}</td></tr>
-                <tr><td class="muted">Zapisano z wybranych kategorii</td><td class="num-mono">{{ number_format($lastRun->products_stored, 0, ',', ' ') }}</td></tr>
-                @if($lastRun->status === 'failed' && $lastRun->error_message)
-                    <tr><td class="muted">Błąd</td><td>{{ $lastRun->error_message }}</td></tr>
-                @endif
-            </table>
-        @endif
+            <p class="muted" style="margin-bottom:0">Pobiera aktualny plik z DropXL (ok. 90 MB, 430 tys. produktów), odświeża kategorie i zapisuje produkty z wybranych kategorii — trwa kilkanaście minut. Automatycznie także codziennie o {{ config('neltools.dropxl.catalog_time') }}. Nic nie zmienia w Shopify.</p>
+            @if($lastRun)
+                <table style="margin-top:12px">
+                    <tr><td class="muted">Ostatnia synchronizacja</td><td>{{ $lastRun->started_at?->format('d.m.Y H:i') ?? $lastRun->created_at->format('d.m.Y H:i') }} — {{ ['completed' => 'zakończona', 'cancelled' => 'anulowana'][$lastRun->status] ?? 'błąd' }}</td></tr>
+                    <tr><td class="muted">Produktów w pliku</td><td class="num-mono">{{ number_format($lastRun->rows_total, 0, ',', ' ') }}</td></tr>
+                    <tr><td class="muted">Zapisano z wybranych kategorii</td><td class="num-mono">{{ number_format($lastRun->products_stored, 0, ',', ' ') }} @if($lastRun->status === 'completed' && $lastRun->products_stored)· <a href="{{ route('dropxl.products') }}">zobacz →</a>@endif</td></tr>
+                    @if(in_array($lastRun->status, ['failed', 'cancelled'], true) && $lastRun->error_message)
+                        <tr><td class="muted">Powód</td><td>{{ $lastRun->error_message }}</td></tr>
+                    @endif
+                </table>
+            @endif
+        </div>
     </div>
     <div class="panel">
         <h2 style="margin-top:0">Wybrane</h2>
@@ -98,7 +112,46 @@
 </form>
 @endif
 
+<script>
+(function () {
+    const box = document.getElementById('dxl-progress');
+    if (box.hidden) return;
+    const fmt = n => Number(n).toLocaleString('pl-PL');
+    const mmss = s => Math.floor(s / 60) + ' min ' + String(s % 60).padStart(2, '0') + ' s';
+    async function tick() {
+        let d;
+        try { d = await (await fetch(@json(route('dropxl.status')), {headers: {'Accept': 'application/json'}})).json(); }
+        catch (e) { return setTimeout(tick, 5000); }
+        if (!['queued', 'running'].includes(d.status)) { location.reload(); return; }
+        const stage = d.status === 'queued' ? 'Czeka na uruchomienie…' : (d.stage_label || 'W toku');
+        document.getElementById('dxl-stage').innerHTML = '<strong>' + stage + '</strong>';
+        document.getElementById('dxl-bar-fill').style.width = d.percent + '%';
+        document.getElementById('dxl-pct').textContent = d.percent + '%';
+        document.getElementById('dxl-mb').textContent = d.bytes_total_mb ? fmt(d.bytes_done_mb) + ' / ' + fmt(d.bytes_total_mb) + ' MB' : (d.bytes_done_mb ? fmt(d.bytes_done_mb) + ' MB' : '—');
+        document.getElementById('dxl-rows').textContent = fmt(d.rows) + ' z ok. ' + fmt(d.rows_expected);
+        document.getElementById('dxl-stored').textContent = fmt(d.stored);
+        document.getElementById('dxl-time').textContent = d.status === 'queued' ? 'czeka ' + mmss(d.queued_seconds) : mmss(d.elapsed_seconds) + ' (od ' + d.started_at + ')';
+        const stuck = document.getElementById('dxl-stuck');
+        const retry = document.getElementById('dxl-retry');
+        if (d.status === 'queued' && d.queued_seconds > 90) {
+            stuck.hidden = false; retry.hidden = false;
+            stuck.textContent = 'Zlecenie czeka już ' + mmss(d.queued_seconds) + ' — harmonogram serwera go nie podjął. Kliknij „Uruchom teraz”.';
+        } else if (d.status === 'running' && d.updated_seconds_ago > 300) {
+            stuck.hidden = false; retry.hidden = true;
+            stuck.textContent = 'Brak postępu od ' + mmss(d.updated_seconds_ago) + '. Jeśli nic się nie zmieni, po 20 minutach przebieg zostanie oznaczony jako przerwany.';
+        } else { stuck.hidden = true; retry.hidden = true; }
+        setTimeout(tick, 3000);
+    }
+    tick();
+})();
+</script>
+
 <style>
+    .dxl-bar { position:relative; background:var(--panel2); border-radius:6px; height:22px; overflow:hidden; }
+    .dxl-bar > div { height:22px; background:var(--accent); transition: width .6s; }
+    .dxl-bar > span { position:absolute; inset:0; text-align:center; line-height:22px; font-size:12px; font-weight:600; }
+    .dxl-warn { background: rgba(255,170,0,.12); border:1px solid rgba(255,170,0,.45); border-radius:8px; padding:10px 12px; margin: 0 0 12px; }
+    .dxl-warn code { font-size: 12px; word-break: break-all; }
     details.dxl { border-bottom: 1px solid var(--border); padding: 4px 0; }
     details.dxl.l2 { margin-left: 22px; border-bottom: none; }
     div.dxl.l3 { margin-left: 52px; padding: 3px 0; }

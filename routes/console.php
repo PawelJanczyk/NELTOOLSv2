@@ -48,3 +48,8 @@ Schedule::command('dropxl:catalog --queued')
             return false;
         }
     });
+
+// Znak życia harmonogramu — panel DropXL ostrzega, gdy cron `schedule:run` nie działa na serwerze.
+Schedule::call(function (): void {
+    \Illuminate\Support\Facades\Cache::forever(\App\Services\DropXl\DropXlCatalogService::SCHEDULER_KEY, now()->timestamp);
+})->everyMinute()->name('neltools-heartbeat');

@@ -2,6 +2,7 @@
 @section('title', 'DropXL — ceny')
 @section('content')
 <h1>DropXL — ceny i filtry</h1>
+@include('dropxl._tabs')
 <p class="sub">Ustal, za ile sprzedajemy i które produkty bierzemy. Ten ekran niczego nie zmienia w Shopify.
     <a href="{{ route('dropxl.index') }}">← wybór kategorii</a></p>
 

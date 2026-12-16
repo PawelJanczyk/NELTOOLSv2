@@ -2,6 +2,7 @@
 @section('title', 'DropXL — pobrane produkty')
 @section('content')
 <h1>DropXL — pobrane produkty</h1>
+@include('dropxl._tabs')
 <p class="sub">Tak wyglądają dane z DropXL dla wybranych kategorii, zanim cokolwiek trafi do Shopify. Po 10 na stronę.
     <a href="{{ route('dropxl.index') }}">← kategorie</a> · <a href="{{ route('dropxl.prices') }}">ceny i filtry</a></p>
 
