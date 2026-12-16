@@ -17,7 +17,9 @@ use Throwable;
  *
  * Zasady (jak przy Songmics):
  *  - stan 0 → produkt zostaje, stan w Shopify = 0 (wyprzedany); gdy towar wróci, stan rośnie,
- *  - produktu nie ma w pliku → stan 0 i SZKIC (nic nie kasujemy); gdy wróci — tylko stan i cena, status ustawiasz sam,
+ *  - produktu nie ma w pliku → stan 0 i SZKIC (nic nie kasujemy),
+ *  - stan > ACTIVATE_ABOVE (3) i produkt nie jest aktywny → AKTYWNY i opublikowany w kanałach jak Songmics
+ *    (gdy w „Imporcie” wybrano „od razu aktywne”) — także szkice, które wróciły do oferty,
  *  - zmiana ceny zakupu → nowa cena według zasad z „Ceny i filtry”,
  *  - bezpiecznik: jeśli plik jest niepełny (za mało wierszy albo znika >20% naszych produktów) — nic nie zmieniamy.
  */
@@ -27,9 +29,13 @@ class DropXlOfferSync
 
     public const MIN_ROWS = 100000;
 
+    /** Od jakiego stanu produkt ma być aktywny (stan > 3). */
+    public const ACTIVATE_ABOVE = 3;
+
     public function __construct(
         private readonly ShopifyClient $shopify,
         private readonly DropXlPricing $pricing,
+        private readonly DropXlImportService $importer,
     ) {
     }
 
@@ -85,9 +91,10 @@ class DropXlOfferSync
         }
 
         $settings = DropxlSetting::current();
+        $autoActivate = $this->importer->publishesActive($settings);
         $overrides = $this->pricing->categoryOverrides();
         $st = ['state' => 'running', 'stage' => 'aktualizacja', 'total' => $imports->count(), 'done' => 0,
-            'stock_changed' => 0, 'price_changed' => 0, 'to_draft' => 0, 'back' => 0, 'errors' => 0, 'rows' => $rows];
+            'stock_changed' => 0, 'price_changed' => 0, 'to_draft' => 0, 'back' => 0, 'activated' => 0, 'errors' => 0, 'rows' => $rows];
         $this->saveStatus($st);
 
         foreach ($imports as $sku => $imp) {
@@ -97,14 +104,14 @@ class DropXlOfferSync
                     if ($imp->missing_since === null) {
                         $this->setStock($imp, 0);
                         $this->shopify->setProductStatus($imp->shopify_product_id, 'DRAFT');
-                        $imp->update(['missing_since' => now(), 'message' => 'Zniknął z oferty DropXL '.now()->format('d.m H:i').' — stan 0, szkic.']);
+                        $imp->update(['missing_since' => now(), 'shopify_status' => 'draft', 'message' => 'Zniknął z oferty DropXL '.now()->format('d.m H:i').' — stan 0, szkic.']);
                         $st['to_draft']++;
                     }
                 } else {
                     DropxlProduct::where('sku', $sku)->update(['stock' => $o['stock'], 'b2b_price' => $o['b2b'], 'webshop_price' => $o['webshop']]);
                     if ($imp->missing_since !== null) {
                         $imp->missing_since = null;
-                        $imp->message = 'Wrócił do oferty DropXL '.now()->format('d.m H:i').' (status zostaje szkic — aktywujesz sam).';
+                        $imp->message = 'Wrócił do oferty DropXL '.now()->format('d.m H:i').'.';
                         $st['back']++;
                     }
                     if ($imp->last_stock !== $o['stock']) {
@@ -120,6 +127,12 @@ class DropXlOfferSync
                             $imp->b2b_price = $o['b2b'];
                             $st['price_changed']++;
                         }
+                    }
+                    if ($autoActivate && $o['stock'] > self::ACTIVATE_ABOVE && $imp->shopify_status !== 'active') {
+                        $warning = $this->importer->activateAndPublish($imp->shopify_product_id);
+                        $imp->shopify_status = 'active';
+                        $imp->message = $warning ?? 'Aktywny (stan '.$o['stock'].') '.now()->format('d.m H:i').'.';
+                        $st['activated']++;
                     }
                     $imp->synced_at = now();
                     $imp->save();
@@ -137,7 +150,7 @@ class DropXlOfferSync
         $st['state'] = 'completed';
         $st['finished_at'] = now()->format('d.m H:i');
         $this->saveStatus($st);
-        $log && $log("Stany: {$st['stock_changed']}, ceny: {$st['price_changed']}, do szkicu: {$st['to_draft']}, błędy: {$st['errors']}.");
+        $log && $log("Stany: {$st['stock_changed']}, ceny: {$st['price_changed']}, do szkicu: {$st['to_draft']}, aktywowane: {$st['activated']}, błędy: {$st['errors']}.");
 
         return $st;
     }

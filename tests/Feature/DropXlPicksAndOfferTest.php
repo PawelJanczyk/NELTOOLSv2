@@ -56,6 +56,12 @@ class DropXlPicksAndOfferTest extends TestCase
             if (str_contains($q, 'productVariants')) {
                 return Http::response(['data' => ['productVariants' => ['nodes' => []]]]);
             }
+            if (str_contains($q, 'publications(')) {
+                return Http::response(['data' => ['publications' => ['nodes' => [['id' => 'gid://shopify/Publication/1', 'name' => 'Sklep online']]]]]);
+            }
+            if (str_contains($q, 'publishablePublish')) {
+                return Http::response(['data' => ['publishablePublish' => ['userErrors' => []]]]);
+            }
 
             return Http::response(['data' => []]);
         }]);
@@ -108,7 +114,38 @@ class DropXlPicksAndOfferTest extends TestCase
     {
         return DropxlImport::create(['sku' => $sku, 'title' => "Łóżko {$sku}", 'status' => 'created', 'category_path' => 'Meble > Łóżka',
             'shopify_product_id' => 'gid://shopify/Product/'.$sku, 'shopify_variant_id' => 'gid://shopify/ProductVariant/'.$sku,
-            'price' => $price, 'b2b_price' => 100.0, 'last_stock' => $stock]);
+            'price' => $price, 'b2b_price' => 100.0, 'last_stock' => $stock, 'shopify_status' => 'active']);
+    }
+
+    public function test_offer_sync_activates_drafts_with_stock_above_three_and_publishes(): void
+    {
+        $this->fakeShopify();
+        $this->imported('1', 10, 100.0)->update(['shopify_status' => null]);                       // stary szkic, stan 10 -> aktywny
+        $this->imported('2', 10, 100.0)->update(['shopify_status' => 'draft', 'missing_since' => now()]); // wrócił do oferty -> aktywny
+        $this->imported('3', 2, 100.0)->update(['shopify_status' => null]);                        // stan 2 -> bez zmian statusu
+        $this->imported('4', 10, 100.0);                                                           // już aktywny -> nic
+        $q = app(\App\Services\DropXl\DropXlPricing::class)->quote(100.0, 151.99, DropxlSetting::current());
+        DropxlImport::query()->update(['price' => $q['price']]);
+
+        $path = $this->offerFile([['1', 10, '100.00', '1', '151.99', 5, 1], ['2', 10, '100.00', '2', '151.99', 5, 1],
+            ['3', 2, '100.00', '3', '151.99', 5, 1], ['4', 10, '100.00', '4', '151.99', 5, 1]]);
+        $st = app(DropXlOfferSync::class)->runFile($path);
+        @unlink($path);
+
+        $this->assertSame(2, $st["activated"]);
+        $this->assertSame(1, $st['back']);
+        $activated = collect($this->sent)->filter(fn ($b) => str_contains($b['query'] ?? '', 'productUpdate') && ($b['variables']['input']['status'] ?? null) === 'ACTIVE');
+        $this->assertSame(['gid://shopify/Product/1', 'gid://shopify/Product/2'], $activated->pluck('variables.input.id')->sort()->values()->all());
+        $this->assertSame(2, collect($this->sent)->filter(fn ($b) => str_contains($b['query'] ?? '', 'publishablePublish'))->count());
+        $this->assertSame('active', DropxlImport::where('sku', '2')->value('shopify_status'));
+        $this->assertNull(DropxlImport::where('sku', '3')->value('shopify_status'));
+
+        // drugi przebieg — nic do aktywowania
+        $this->sent = [];
+        $path = $this->offerFile([['1', 10, '100.00', '1', '151.99', 5, 1], ['2', 10, '100.00', '2', '151.99', 5, 1],
+            ['3', 2, '100.00', '3', '151.99', 5, 1], ['4', 10, '100.00', '4', '151.99', 5, 1]]);
+        $this->assertSame(0, app(DropXlOfferSync::class)->runFile($path)['activated']);
+        @unlink($path);
     }
 
     public function test_offer_sync_updates_changed_stock_and_price_and_drafts_missing(): void

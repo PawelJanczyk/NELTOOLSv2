@@ -85,10 +85,10 @@
             </select>
         </form>
         <p class="muted" style="margin-top:0">Pobieramy plik stanów i cen DropXL (ok. 18 MB) i wysyłamy do Shopify tylko to, co się zmieniło.
-            Stan 0 = produkt zostaje jako wyprzedany. Zniknął z oferty = stan 0 i szkic. Nic nie kasujemy.</p>
+            Stan 0 = produkt zostaje jako wyprzedany. Zniknął z oferty = stan 0 i szkic. Stan powyżej 3 = produkt aktywny i w kanałach sprzedaży (także gdy wróci). Nic nie kasujemy.</p>
         @php($os = $offer['state'] ?? 'idle')
         @if($os === 'completed')
-            <p style="margin:0 0 8px">Ostatnio {{ $offer['finished_at'] ?? '' }}: zmienione stany {{ $offer['stock_changed'] }}, ceny {{ $offer['price_changed'] }}, do szkicu {{ $offer['to_draft'] }}, wróciło {{ $offer['back'] }}, błędy {{ $offer['errors'] }}.</p>
+            <p style="margin:0 0 8px">Ostatnio {{ $offer['finished_at'] ?? '' }}: zmienione stany {{ $offer['stock_changed'] }}, ceny {{ $offer['price_changed'] }}, do szkicu {{ $offer['to_draft'] }}, wróciło {{ $offer['back'] }}, aktywowane {{ $offer['activated'] ?? 0 }}, błędy {{ $offer['errors'] }}.</p>
         @elseif($os === 'failed')
             <p style="margin:0 0 8px">Ostatnia aktualizacja przerwana {{ $offer['finished_at'] ?? '' }}: {{ $offer['error'] ?? '' }}</p>
         @elseif($os === 'running')
