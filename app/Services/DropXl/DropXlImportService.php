@@ -46,6 +46,14 @@ class DropXlImportService
         return array_values(array_filter(array_map('trim', explode(',', (string) (SyncSetting::current()->sales_channels ?? '')))));
     }
 
+    /** Ustawia ACTIVE i publikuje w kanałach jak Songmics. Zwraca null albo ostrzeżenie (wyjątek = nie udało się aktywować). */
+    public function activateAndPublish(string $productId): ?string
+    {
+        $this->shopify->setProductStatus($productId, 'ACTIVE');
+
+        return $this->publish($productId);
+    }
+
     /** Publikuje produkt w kanałach jak Songmics. Zwraca null albo opis problemu. */
     private function publish(string $productId): ?string
     {
@@ -299,9 +307,8 @@ class DropXlImportService
             $this->saveStatus($st);
             $log && $log("→ {$imp->sku} {$imp->title}");
             try {
-                $this->shopify->setProductStatus($imp->shopify_product_id, 'ACTIVE');
-                $problem = $this->publish($imp->shopify_product_id);
-                $imp->update(['message' => $problem]);
+                $problem = $this->activateAndPublish($imp->shopify_product_id);
+                $imp->update(['message' => $problem, 'shopify_status' => 'active']);
                 $st['created']++;
                 $this->pushRecent($st, $imp->sku, $imp->title, $problem ? 'warn' : 'created', $problem);
             } catch (Throwable $e) {
@@ -373,6 +380,7 @@ class DropXlImportService
                         'status' => 'created', 'shopify_product_id' => $created['product_id'],
                         'shopify_variant_id' => $created['variant_id'], 'price' => $quote['price'], 'message' => $warning,
                         'last_stock' => max(0, (int) $p->stock), 'synced_at' => now(),
+                        'shopify_status' => $active ? 'active' : 'draft',
                     ]);
                     $st['created']++;
                     $this->pushRecent($st, $p->sku, $p->title, $warning ? 'warn' : 'created', $warning);
