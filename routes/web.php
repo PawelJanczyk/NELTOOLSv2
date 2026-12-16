@@ -8,6 +8,7 @@ use App\Http\Controllers\ProductHistoryController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\SyncController;
+use App\Http\Controllers\TrendController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('guest.admin')->group(function () {
@@ -60,4 +61,12 @@ Route::middleware('admin')->group(function () {
     Route::get('/dropxl/import/postep', [DropXlController::class, 'importStatus'])->name('dropxl.import.status');
     Route::get('/dropxl/ceny', [DropXlController::class, 'prices'])->name('dropxl.prices');
     Route::post('/dropxl/ceny', [DropXlController::class, 'savePrices'])->name('dropxl.prices.save');
+
+    // Agent trendów zakupowych — raporty (tylko odczyt danych; produkty trafiają jedynie do wyboru DropXL)
+    Route::get('/trendy', [TrendController::class, 'index'])->name('trends.index');
+    Route::post('/trendy/odswiez', [TrendController::class, 'refresh'])->name('trends.refresh');
+    Route::get('/trendy/postep', [TrendController::class, 'status'])->name('trends.status');
+    Route::post('/trendy/wybor', [TrendController::class, 'pick'])->name('trends.pick');
+    Route::post('/trendy/ustawienia', [TrendController::class, 'saveSettings'])->name('trends.settings');
+    Route::post('/trendy/test-email', [TrendController::class, 'testMail'])->name('trends.testmail');
 });

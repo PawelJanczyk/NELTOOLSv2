@@ -70,3 +70,28 @@ Schedule::command('dropxl:offer')
             return false;
         }
     });
+
+// Agent trendów: raport o godzinach z ustawień (czas polski) albo zlecony przyciskiem "Odśwież teraz".
+Schedule::command('trends:report')
+    ->everyMinute()
+    ->withoutOverlapping(60)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            return \App\Services\Trends\TrendReportService::isDue(\App\Models\TrendSetting::current());
+        } catch (\Throwable) {
+            return false;
+        }
+    });
+
+Schedule::command('trends:report --queued')
+    ->everyMinute()
+    ->withoutOverlapping(60)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            return \App\Models\TrendReport::where('status', 'queued')->exists();
+        } catch (\Throwable) {
+            return false;
+        }
+    });

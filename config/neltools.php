@@ -33,6 +33,10 @@ return [
     ],
 
     // Hurtownia DropXL (feed.vidaxl.io). Linki zawierają prywatny klucz — tylko w .env, nigdy w repo.
+    'trends' => [
+        'pause_ms' => (int) env('TRENDS_PAUSE_MS', 1500), // przerwa między zapytaniami do Google Trends
+    ],
+
     'dropxl' => [
         'feed_url' => env('DROPXL_FEED_URL'),     // główny plik: vidaXL_pl_dropshipping.csv.zip (raz na dobę)
         'offer_url' => env('DROPXL_OFFER_URL'),   // stany i ceny: vidaXL_pl_dropshipping_offer.csv (co godzinę)
