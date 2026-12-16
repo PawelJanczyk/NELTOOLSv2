@@ -60,9 +60,11 @@
             </div>
             <p class="muted" id="imp-current" style="margin:8px 0"></p>
             <table id="imp-recent" class="dxl-recent"></table>
-            <form method="POST" action="{{ route('dropxl.import.cancel') }}" style="margin-top:8px">
+            <p class="muted" style="margin:8px 0 0">Import działa na serwerze — możesz zamknąć tę stronę albo komputer, nie przerwie się. Gdyby proces padł, wznowi się sam w ciągu minuty.</p>
+            <form method="POST" action="{{ route('dropxl.import.cancel') }}" style="margin-top:8px"
+                  onsubmit="return confirm('Na pewno ZATRZYMAĆ import? Niezaimportowane produkty zostaną zaznaczone, możesz wznowić później.')">
                 @csrf
-                <button type="submit" class="btn secondary">Zatrzymaj</button>
+                <button type="submit" class="btn secondary">Zatrzymaj import</button>
             </form>
         </div>
         <div @if($running) hidden @endif>
@@ -76,6 +78,7 @@
             <form method="POST" action="{{ route('dropxl.import.run') }}" class="row-actions">
                 @csrf
                 <select name="limit">
+                    @if($mode !== 'all')<option value="wszystkie" selected>wszystkie zaznaczone ({{ number_format($pickedWaiting, 0, ',', ' ') }})</option>@endif
                     @foreach([10, 50, 100, 250] as $l)<option value="{{ $l }}">{{ $l }} produktów</option>@endforeach
                 </select>
                 <button type="submit" class="btn" @disabled($blocker || count($next) === 0)>{{ $newStatus === 'active' ? 'Wyślij do Shopify (aktywne)' : 'Wyślij do Shopify (jako szkice)' }}</button>
@@ -226,6 +229,8 @@
 @if($running)
 <script>
 (function () {
+    const token = document.querySelector('meta[name=csrf-token]').content;
+    let stepping = false;
     const $ = (id) => document.getElementById(id);
     const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
     const label = {created: '✓ dodany', warn: '⚠ dodany', skipped: 'pominięty', failed: '✗ błąd'};
@@ -234,6 +239,12 @@
         try { d = await (await fetch(@json(route('dropxl.import.status')), {headers: {'Accept': 'application/json'}})).json(); }
         catch (e) { return setTimeout(tick, 4000); }
         if (!d.running) { location.reload(); return; }
+        // zapas: gdy proces w tle nie daje znaku życia, strona sama popycha import małymi krokami
+        if (d.left > 0 && !d.alive && !stepping && (Date.now() / 1000 - (d.updated || 0)) > 60) {
+            stepping = true;
+            fetch(@json(route('dropxl.import.step')), {method: 'POST', headers: {'X-CSRF-TOKEN': token, 'Accept': 'application/json'}})
+                .finally(() => { stepping = false; });
+        }
         const limit = d.limit || 0, done = d.done || 0;
         const pct = limit ? Math.round(100 * done / limit) : 0;
         $('imp-fill').style.width = pct + '%';

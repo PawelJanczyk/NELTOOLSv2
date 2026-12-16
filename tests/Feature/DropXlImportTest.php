@@ -150,6 +150,12 @@ class DropXlImportTest extends TestCase
             ->assertSee('Wyślij do Shopify (aktywne)')->assertSee('Google Merchant')->assertSee('Szafka 1');
 
         $this->admin()->post('/dropxl/import')->assertRedirect('/dropxl/import');
+        // zlecone, a nie zrobione w żądaniu — postęp widać od razu
+        $this->admin()->getJson('/dropxl/import/postep')->assertJson(['state' => 'queued', 'running' => true, 'left' => 1, 'limit' => 1]);
+        $this->admin()->get('/dropxl/import')->assertSee('Zatrzymaj import')->assertSee('możesz zamknąć');
+        $this->admin()->get('/dropxl/raporty')->assertSee('Import w toku');
+        // proces w tle nie wystartował (testy) — stronę popycha krok
+        $this->admin()->postJson('/dropxl/import/krok')->assertOk();
         $this->assertSame(1, DropxlImport::where('status', 'created')->count());
         $this->admin()->get('/dropxl/import')->assertOk()->assertSee('w Shopify')->assertSee('otwórz w Shopify')->assertSee('Aktywuj utworzone');
         $this->admin()->getJson('/dropxl/import/postep')->assertOk()
@@ -200,10 +206,19 @@ class DropXlImportTest extends TestCase
         $this->assertSame(['gid://shopify/Product/9'], $activated->pluck('variables.input.id')->values()->all());
         $this->admin()->getJson('/dropxl/import/postep')->assertJson(['state' => 'completed', 'kind' => 'activate', 'created' => 1]);
 
-        app(DropXlImportService::class)->cancel();
-        $st = app(DropXlImportService::class)->importBatch(10);
+        $svc = app(DropXlImportService::class);
+        // zatrzymanie, gdy proces pracuje: przerywa przy następnym produkcie
+        $svc->startJob(2);
+        \Illuminate\Support\Facades\Cache::put(DropXlImportService::CANCEL_KEY, true);
+        $st = $svc->work();
         $this->assertSame('cancelled', $st['state']);
         $this->assertSame(0, $st['done']);
+        $this->assertSame(0, $svc->pendingLeft());
+        // zatrzymanie, gdy nic nie pracuje: zamyka zlecenie od razu
+        $svc->startJob(2);
+        $svc->cancel();
+        $this->assertSame('cancelled', $svc->status()['state']);
+        $this->assertNull($svc->work());
     }
 
     public function test_import_blocked_when_writes_disabled(): void

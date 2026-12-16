@@ -95,3 +95,19 @@ Schedule::command('trends:report --queued')
             return false;
         }
     });
+
+// Zlecony import DropXL: jeśli proces w tle padł albo nie wystartował — wznów (co minutę, nigdy dwa naraz).
+Schedule::command('dropxl:import --kolejka')
+    ->everyMinute()
+    ->name('dropxl-import-kolejka')
+    ->withoutOverlapping(60)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            $svc = app(\App\Services\DropXl\DropXlImportService::class);
+
+            return $svc->pendingLeft() > 0 && ! $svc->workerAlive();
+        } catch (\Throwable) {
+            return false;
+        }
+    });
