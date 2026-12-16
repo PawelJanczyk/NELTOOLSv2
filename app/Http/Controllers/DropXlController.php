@@ -408,10 +408,27 @@ class DropXlController extends Controller
         return $q;
     }
 
+    public const PER_PAGE_OPTIONS = [48, 100, 200];
+
+    /** Ile produktów na stronie: wybór z listy, zapamiętany w sesji (domyślnie 100). */
+    private function perPage(Request $request): int
+    {
+        $n = (int) $request->query('na_stronie', 0);
+        if (in_array($n, self::PER_PAGE_OPTIONS, true)) {
+            $request->session()->put('dropxl_per_page', $n);
+
+            return $n;
+        }
+        $saved = (int) $request->session()->get('dropxl_per_page', 100);
+
+        return in_array($saved, self::PER_PAGE_OPTIONS, true) ? $saved : 100;
+    }
+
     /** Pobrane produkty: siatka z miniaturami, filtrami i checkboxami „do importu”. */
     public function products(Request $request): View
     {
-        $products = $this->productQuery($request)->orderByDesc('stock')->orderBy('sku')->paginate(48)->withQueryString();
+        $perPage = $this->perPage($request);
+        $products = $this->productQuery($request)->orderByDesc('stock')->orderBy('sku')->paginate($perPage)->withQueryString();
         $skus = $products->pluck('sku')->all();
 
         // Podkategorie do filtra: wszystkie ścieżki pobranych produktów i ich przodkowie (bez liczenia od nowa całego drzewa).

@@ -48,6 +48,11 @@
         <option value="tak" @selected(($filters['wybrane'] ?? '') === 'tak')>tylko zaznaczone</option>
         <option value="nie" @selected(($filters['wybrane'] ?? '') === 'nie')>niezaznaczone</option>
     </select>
+    <select name="na_stronie" onchange="this.form.submit()" title="Ile produktów na stronie">
+        @foreach(\App\Http\Controllers\DropXlController::PER_PAGE_OPTIONS as $n)
+            <option value="{{ $n }}" @selected($products->perPage() === $n)>{{ $n }} na stronie</option>
+        @endforeach
+    </select>
     <button class="btn secondary" type="submit">Filtruj</button>
     <span class="muted">Cena filtra = cena na vidaxl.pl. Znaleziono {{ number_format($products->total(), 0, ',', ' ') }} · zaznaczonych do importu łącznie: <strong>{{ number_format($pickedTotal, 0, ',', ' ') }}</strong></span>
 </form>
