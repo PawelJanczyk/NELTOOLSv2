@@ -302,4 +302,37 @@ class DropXlPicksAndOfferTest extends TestCase
         $this->assertSame(6, count(\App\Models\DropxlReport::find($st['report_id'])->items));
         $this->assertNull($svc->work());   // nic więcej do zrobienia
     }
+
+    public function test_product_price_rule_beats_category_and_global_and_offer_sync_applies_it(): void
+    {
+        DropxlCategory::create(['path' => 'Meble', 'name' => 'Meble', 'level' => 1, 'selected' => false, 'markup_percent' => 10]); // odznaczona, a narzut dalej działa
+        $this->product('1');
+        $this->product('2');
+        $this->product('3');
+        $s = DropxlSetting::current();
+        $pricing = app(\App\Services\DropXl\DropXlPricing::class);
+
+        // B2B 100 netto + 23% VAT = 123; narzut kategorii 10% -> 135,30 -> x,99 = 135,99
+        $this->assertSame(135.99, $pricing->quoteFor('2', 'Meble > Łóżka', 100.0, 151.99, $s, $pricing->categoryOverrides())['price']);
+
+        $this->admin()->postJson('/dropxl/produkty/cena', ['sku' => '1', 'markup_percent' => 50])->assertOk()
+            ->assertJson(['price' => 184.99, 'cheaper' => false]);                                       // 123 * 1,5 = 184,50 -> 184,99
+        $this->admin()->postJson('/dropxl/produkty/cena', ['sku' => '3', 'fixed_price' => 149.00])->assertOk()
+            ->assertJson(['price' => 149.0, 'cheaper' => true, 'profit_text' => '21']);               // 149/1,23 - 100 = 21,14
+        $this->admin()->postJson('/dropxl/produkty/cena', ['sku' => '1', 'markup_percent' => -90])->assertStatus(422);
+        $this->admin()->get('/dropxl/produkty')->assertOk()->assertSee('własna')->assertSee('Cena tego produktu');
+
+        // aktualizacja cen w Shopify bierze regułę produktu
+        $this->fakeShopify();
+        foreach (['1', '2', '3'] as $sku) {
+            $this->imported($sku, 20, 1.0);
+        }
+        $path = $this->offerFile([['1', 20, '100.00', '1', '151.99', 5, 1], ['2', 20, '100.00', '2', '151.99', 5, 1], ['3', 20, '100.00', '3', '151.99', 5, 1]]);
+        app(DropXlOfferSync::class)->runFile($path);
+        @unlink($path);
+        $this->assertSame([184.99, 135.99, 149.0], array_map(fn ($sku) => (float) DropxlImport::where('sku', $sku)->value('price'), ['1', '2', '3']));
+
+        // wyczyszczenie = wraca do kategorii
+        $this->admin()->postJson('/dropxl/produkty/cena', ['sku' => '1'])->assertJson(['price' => 135.99]);
+    }
 }

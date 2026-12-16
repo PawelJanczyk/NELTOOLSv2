@@ -128,7 +128,7 @@ class DropXlOfferSync
                     }
                     if ($o['b2b'] !== null && $o['b2b'] > 0) {
                         $path = $imp->category_path ?? (string) DropxlProduct::where('sku', $sku)->value('category_path');
-                        $q = $this->pricing->quote($o['b2b'], $o['webshop'], $settings, $this->pricing->markupForPath($path, $overrides));
+                        $q = $this->pricing->quoteFor($sku, $path, $o['b2b'], $o['webshop'], $settings, $overrides);
                         if ($imp->price === null || abs($q['price'] - $imp->price) >= 0.01) {
                             $add($imp, 'price', ($imp->price !== null ? number_format((float) $imp->price, 2, ',', ' ').' zł → ' : '').number_format($q['price'], 2, ',', ' ').' zł');
                             $this->shopify->updateVariantPrice($imp->shopify_product_id, $imp->shopify_variant_id, $q['price']);

@@ -398,6 +398,33 @@ class DropXlController extends Controller
         return response()->json($import->status() + ['running' => $import->isRunning(), 'left' => $import->pendingLeft()]);
     }
 
+    /** Cena pojedynczego produktu: własny narzut albo stała cena (puste = usuń). */
+    public function savePriceRule(Request $request, DropXlPricing $pricing): JsonResponse
+    {
+        $data = $request->validate([
+            'sku' => ['required', 'string', 'max:64', 'exists:dropxl_products,sku'],
+            'markup_percent' => ['nullable', 'numeric', 'min:-50', 'max:500'],
+            'fixed_price' => ['nullable', 'numeric', 'min:1', 'max:1000000'],
+        ]);
+        $markup = $data['markup_percent'] ?? null;
+        $fixed = $data['fixed_price'] ?? null;
+        if ($markup === null && $fixed === null) {
+            \App\Models\DropxlPriceRule::where('sku', $data['sku'])->delete();
+        } else {
+            \App\Models\DropxlPriceRule::updateOrCreate(['sku' => $data['sku']], ['markup_percent' => $fixed !== null ? null : $markup, 'fixed_price' => $fixed]);
+        }
+        $p = DropxlProduct::where('sku', $data['sku'])->firstOrFail();
+        $pricing->productRules(true);
+        $q = $pricing->quoteFor($p->sku, $p->category_path, (float) $p->b2b_price, $p->webshop_price, DropxlSetting::current(), $pricing->categoryOverrides());
+
+        return response()->json([
+            'price' => $q['price'], 'price_text' => number_format($q['price'], 2, ',', ' ').' zł',
+            'profit_text' => number_format($q['profit_net'], 0, ',', ' '),
+            'cheaper' => $p->webshop_price !== null && $q['price'] < $p->webshop_price,
+            'imported' => DropxlImport::where('sku', $p->sku)->where('status', 'created')->exists(),
+        ]);
+    }
+
     /** Zaznacz / odznacz pojedynczy produkt od razu (bez przycisku „Zapisz”). */
     public function togglePick(Request $request): JsonResponse
     {
@@ -559,6 +586,7 @@ class DropXlController extends Controller
             'settings' => DropxlSetting::current(),
             'gpsr' => app(\App\Services\DropXl\DropXlGpsr::class),
             'overrides' => app(DropXlPricing::class)->categoryOverrides(),
+            'rules' => app(DropXlPricing::class)->productRules(),
             // Kontrola: ile zapisanych produktów nadal zawiera nazwę hurtowni (powinno być 0).
             'brandLeaks' => DropxlProduct::where(function ($q): void {
                 foreach (['title', 'description_html', 'properties_html', 'brand', 'color', 'size'] as $col) {

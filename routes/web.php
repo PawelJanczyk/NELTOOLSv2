@@ -60,6 +60,7 @@ Route::middleware('admin')->group(function () {
     Route::post('/dropxl/stany/czestotliwosc', [DropXlController::class, 'saveOfferInterval'])->name('dropxl.offer.interval');
     Route::post('/dropxl/stany', [DropXlController::class, 'runOffer'])->name('dropxl.offer');
     Route::post('/dropxl/import/krok', [DropXlController::class, 'importStep'])->name('dropxl.import.step');
+    Route::post('/dropxl/produkty/cena', [DropXlController::class, 'savePriceRule'])->name('dropxl.price.rule');
     Route::post('/dropxl/produkty/wybor-jeden', [DropXlController::class, 'togglePick'])->name('dropxl.picks.toggle');
     Route::post('/dropxl/import/stop', [DropXlController::class, 'cancelImport'])->name('dropxl.import.cancel');
     Route::post('/dropxl/import/status-nowych', [DropXlController::class, 'saveNewStatus'])->name('dropxl.import.newstatus');
