@@ -154,3 +154,20 @@ Schedule::command('social:prepare --queued')
             return false;
         }
     });
+
+// Agent postów FB/IG: publikacja zatwierdzonych postów o ich godzinie (gdy włączona w panelu).
+Schedule::command('social:publish')
+    ->everyMinute()
+    ->name('social-publish')
+    ->withoutOverlapping(15)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            $s = \App\Models\SocialSetting::current();
+
+            return $s->publish_enabled && \App\Services\Social\SocialPublisher::canPublish($s)
+                && app(\App\Services\Social\SocialPublisher::class)->due()->isNotEmpty();
+        } catch (\Throwable) {
+            return false;
+        }
+    });

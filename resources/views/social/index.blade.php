@@ -23,8 +23,14 @@
     grafikę ze zdjęciem produktu, opis i zachętę do zakupu.
     @if($settings->require_approval) Każdy post czeka na Twoje „Zatwierdź”. @else Posty są zatwierdzane automatycznie. @endif</p>
 
-<div class="banner-dry">Etap 1: posty są tylko przygotowywane i zatwierdzane — nic jeszcze nie trafia na Facebooka ani Instagram.
-    Publikacja ruszy po podłączeniu konta Meta (etap 2).</div>
+@if(! $settings->metaConnected())
+    <div class="banner-dry">Facebook i Instagram nie są jeszcze podłączone — posty są tylko przygotowywane. <a href="#meta">Podłącz konto Meta</a>.</div>
+@elseif(! $settings->publish_enabled)
+    <div class="banner-dry">Połączono z Meta, ale automatyczna publikacja jest wyłączona — zatwierdzone posty nie wyjdą same. Możesz użyć „Opublikuj teraz” albo włączyć automat <a href="#meta">niżej</a>.</div>
+@else
+    <div class="banner-live">Automatyczna publikacja WŁĄCZONA: zatwierdzone posty wychodzą o swoich godzinach na
+        {{ collect([$settings->publish_facebook ? 'Facebooka ('.$settings->meta_page_name.')' : null, $settings->publish_instagram && $settings->ig_username ? 'Instagram (@'.$settings->ig_username.')' : null])->filter()->implode(' i ') }}.</div>
+@endif
 
 @if(! $gd)<div class="flash err">Serwer nie ma biblioteki GD z czcionkami — agent nie zrobi grafik. Napisz do Claude.</div>@endif
 @if(! $ai)<div class="flash err">Brak klucza OpenAI (OPENAI_API_KEY) — agent nie napisze treści postów.</div>@endif
@@ -57,13 +63,15 @@
                     <span class="badge {{ $badge[$post->status] ?? 'new' }}">{{ $post->label() }}</span>
                     <span class="badge new">{{ number_format($post->price, 2, ',', ' ') }} zł</span>
                     <span class="badge new">stan {{ $post->stock }}</span>
+                    @if($post->facebook_post_id)<span class="badge existing">Facebook ✓</span>@endif
+                    @if($post->instagram_media_id)<span class="badge existing">Instagram ✓</span>@endif
                     @if($post->markup_percent !== null)<span class="badge new">narzut {{ $post->markup_percent }}%</span>@endif
                 </div>
                 <div style="margin-bottom:6px"><a href="{{ $post->productUrl('panel', $settings) }}" target="_blank">{{ $post->title }}</a></div>
                 <div class="muted" style="font-size:13px;margin-bottom:12px">Dlaczego ten produkt: {{ $post->reason }}</div>
                 @if($post->error_message)<div class="flash err">{{ $post->error_message }}</div>@endif
 
-                @if(in_array($post->status, ['pending', 'approved', 'failed'], true))
+                @if(in_array($post->status, ['pending', 'approved', 'failed'], true) && ! $post->facebook_post_id && ! $post->instagram_media_id)
                     <form method="POST" action="{{ route('social.update', $post) }}">@csrf
                         <label>Treść posta (cena i dostawa wstawione automatycznie — możesz poprawić)</label>
                         <textarea name="caption">{{ $post->caption }}</textarea>
@@ -77,12 +85,20 @@
                         @if($post->status !== 'approved')
                             <form method="POST" action="{{ route('social.approve', $post) }}">@csrf<button class="btn" type="submit">Zatwierdź</button></form>
                         @endif
+                        @if($canPublish)
+                            <form method="POST" action="{{ route('social.publish', $post) }}" onsubmit="return confirm('Opublikować ten post teraz na Facebooku i Instagramie?')">@csrf
+                                <button class="btn secondary" type="submit">Opublikuj teraz</button></form>
+                        @endif
                         <form method="POST" action="{{ route('social.rewrite', $post) }}">@csrf<button class="btn secondary" type="submit">Napisz treść od nowa</button></form>
                         <form method="POST" action="{{ route('social.replace', $post) }}">@csrf<button class="btn secondary" type="submit">Inny produkt</button></form>
                         <form method="POST" action="{{ route('social.skip', $post) }}">@csrf<button class="btn ghost" type="submit">Pomiń</button></form>
                     </div>
                 @else
                     <div class="so-preview">{{ $post->caption }}</div>
+                    @if($post->status === 'failed' && $canPublish)
+                        <form method="POST" action="{{ route('social.publish', $post) }}" style="margin-top:10px">@csrf
+                            <button class="btn" type="submit">Spróbuj opublikować ponownie</button></form>
+                    @endif
                 @endif
 
                 <details>
@@ -118,6 +134,51 @@
         </table>
     </div>
 @endif
+
+<h2 id="meta">Połączenie z Facebookiem i Instagramem</h2>
+<div class="panel">
+    @if($settings->metaConnected())
+        <p>Połączono: strona <strong>{{ $settings->meta_page_name }}</strong>
+            @if($settings->ig_username) i Instagram <strong>{{ '@'.$settings->ig_username }}</strong>@else <span class="muted">(bez Instagrama — strona nie ma połączonego konta firmowego)</span>@endif
+            <span class="muted">· od {{ $settings->meta_connected_at?->setTimezone($tz)->format('d.m.Y H:i') }}</span></p>
+        <form method="POST" action="{{ route('social.meta.publishing') }}">@csrf
+            <label class="toggle field"><input type="checkbox" name="publish_enabled" value="1" @checked($settings->publish_enabled)>
+                <strong>Publikuj automatycznie</strong> zatwierdzone posty o ich godzinach</label>
+            <label class="toggle field"><input type="checkbox" name="publish_facebook" value="1" @checked($settings->publish_facebook)> na Facebooku</label>
+            <label class="toggle field"><input type="checkbox" name="publish_instagram" value="1" @checked($settings->publish_instagram) @disabled(! $settings->ig_user_id)> na Instagramie</label>
+            <button class="btn" type="submit">Zapisz</button>
+        </form>
+        <details style="margin-top:14px"><summary>Zmień token albo odłącz</summary>
+            <form method="POST" action="{{ route('social.meta.token') }}" style="margin-top:10px">@csrf
+                <div class="field"><label>Nowy token użytkownika systemowego</label><input type="password" name="meta_token" autocomplete="off"></div>
+                <button class="btn secondary" type="submit">Zapisz nowy token</button>
+            </form>
+            <form method="POST" action="{{ route('social.meta.disconnect') }}" style="margin-top:10px" onsubmit="return confirm('Odłączyć Facebooka i Instagram?')">@csrf
+                <button class="btn ghost" type="submit">Odłącz</button></form>
+        </details>
+    @else
+        @if($pages)
+            <form method="POST" action="{{ route('social.meta.page') }}" style="margin-bottom:18px">@csrf
+                <div class="field"><label>Którą stronę podłączyć?</label>
+                    <select name="page_id">@foreach($pages as $p)<option value="{{ $p['id'] }}">{{ $p['name'] }}{{ $p['ig'] ? ' — Instagram @'.$p['ig'] : ' — bez Instagrama' }}</option>@endforeach</select></div>
+                <button class="btn" type="submit">Podłącz tę stronę</button>
+            </form>
+        @endif
+        <ol style="margin-top:0;padding-left:20px;line-height:1.7">
+            <li>Instagram NELHOME musi być <strong>kontem firmowym</strong> połączonym ze stroną na Facebooku
+                (<a href="https://business.facebook.com/settings" target="_blank">Ustawienia firmy</a> → Konta → Konta na Instagramie).</li>
+            <li>Na <a href="https://developers.facebook.com/apps" target="_blank">developers.facebook.com</a> utwórz aplikację typu „Firma” (np. NELTOOLS) przypisaną do Twojej firmy.</li>
+            <li><a href="https://business.facebook.com/settings/system-users" target="_blank">Użytkownicy systemowi</a> → Dodaj (Administrator) → „Przypisz zasoby”: strona NELHOME i konto Instagram (pełna kontrola).</li>
+            <li>„Wygeneruj token”: aplikacja NELTOOLS, ważność <strong>Nigdy</strong>, uprawnienia:
+                <code>pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, instagram_content_publish, business_management</code>.</li>
+            <li>Wklej token poniżej. Nie wysyłaj go nikomu na czacie ani mailem.</li>
+        </ol>
+        <form method="POST" action="{{ route('social.meta.token') }}">@csrf
+            <div class="field"><label>Token użytkownika systemowego Meta</label><input type="password" name="meta_token" autocomplete="off"></div>
+            <button class="btn" type="submit">Połącz z Facebookiem i Instagramem</button>
+        </form>
+    @endif
+</div>
 
 <h2 id="ustawienia">Ustawienia agenta</h2>
 <div class="panel">

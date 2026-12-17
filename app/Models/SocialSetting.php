@@ -13,7 +13,20 @@ class SocialSetting extends Model
         'require_approval' => 'boolean',
         'prepare_requested_at' => 'datetime',
         'last_prepared_at' => 'datetime',
+        'meta_token' => 'encrypted',
+        'meta_page_token' => 'encrypted',
+        'meta_connected_at' => 'datetime',
+        'publish_enabled' => 'boolean',
+        'publish_facebook' => 'boolean',
+        'publish_instagram' => 'boolean',
     ];
+
+    protected $hidden = ['meta_token', 'meta_page_token'];
+
+    public function metaConnected(): bool
+    {
+        return (string) $this->meta_page_id !== '' && (string) $this->meta_page_token !== '';
+    }
 
     public static function current(): self
     {

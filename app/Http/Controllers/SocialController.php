@@ -8,7 +8,9 @@ use App\Services\AiContentService;
 use App\Services\DropXl\DropXlBrandScrubber;
 use App\Services\DropXl\DropXlCatalogService;
 use App\Services\Social\SocialImageRenderer;
+use App\Services\Social\MetaClient;
 use App\Services\Social\SocialPostService;
+use App\Services\Social\SocialPublisher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -36,6 +38,8 @@ class SocialController extends Controller
             'ai' => $ai->isConfigured(),
             'schedulerOk' => $beat !== null && (now()->timestamp - (int) $beat) < 600,
             'tz' => SocialPostService::TZ,
+            'pages' => session('meta_pages', []),
+            'canPublish' => SocialPublisher::canPublish($s),
         ]);
     }
 
@@ -138,6 +142,107 @@ class SocialController extends Controller
         return redirect()->to(route('social.index').'#ustawienia')->with('status', 'Zapisano ustawienia agenta postów.');
     }
 
+    /** Krok 1: token użytkownika systemowego → lista stron (z Instagramem). */
+    public function metaToken(Request $request, MetaClient $meta): RedirectResponse
+    {
+        $data = $request->validate(['meta_token' => ['required', 'string', 'min:20', 'max:2000']]);
+        $token = trim($data['meta_token']);
+        try {
+            $pages = $meta->pages($token);
+        } catch (Throwable $e) {
+            return redirect()->to(route('social.index').'#meta')->withErrors(['meta' => 'Meta odrzuciła token: '.$e->getMessage()]);
+        }
+        if ($pages === []) {
+            return redirect()->to(route('social.index').'#meta')->withErrors(['meta' => 'Token działa, ale nie widzi żadnej strony na Facebooku. Przypisz stronę NELHOME do użytkownika systemowego (Ustawienia firmy → Użytkownicy systemowi → Przypisz zasoby) i wygeneruj token ponownie.']);
+        }
+        $s = SocialSetting::current();
+        $base = url('/');
+        if (! preg_match('#^http://(localhost|127\.|\[::1\])#', $base)) {
+            $base = preg_replace('#^http://#', 'https://', $base) ?? $base; // Meta pobiera grafiki po https
+        }
+        $s->update(['meta_token' => $token, 'public_base_url' => $base]);
+        if (count($pages) === 1) {
+            return $this->connectPage($s, $pages[0]);
+        }
+        session()->flash('meta_pages', array_map(fn ($p) => ['id' => $p['id'], 'name' => $p['name'], 'ig' => $p['ig_username']], $pages));
+
+        return redirect()->to(route('social.index').'#meta')->with('status', 'Token działa. Wybierz stronę NELHOME z listy.');
+    }
+
+    /** Krok 2 (gdy token widzi kilka stron): wybór strony. */
+    public function metaPage(Request $request, MetaClient $meta): RedirectResponse
+    {
+        $data = $request->validate(['page_id' => ['required', 'string', 'max:64']]);
+        $s = SocialSetting::current();
+        try {
+            $page = collect($meta->pages((string) $s->meta_token))->firstWhere('id', $data['page_id']);
+        } catch (Throwable $e) {
+            return redirect()->to(route('social.index').'#meta')->withErrors(['meta' => $e->getMessage()]);
+        }
+        if ($page === null) {
+            return redirect()->to(route('social.index').'#meta')->withErrors(['meta' => 'Nie znaleziono tej strony.']);
+        }
+
+        return $this->connectPage($s, $page);
+    }
+
+    public function metaDisconnect(): RedirectResponse
+    {
+        SocialSetting::current()->update(['meta_token' => null, 'meta_page_token' => null, 'meta_page_id' => null, 'meta_page_name' => null,
+            'ig_user_id' => null, 'ig_username' => null, 'meta_connected_at' => null, 'publish_enabled' => false]);
+
+        return redirect()->to(route('social.index').'#meta')->with('status', 'Odłączono Facebooka i Instagram. Publikacja wyłączona.');
+    }
+
+    public function metaPublishing(Request $request): RedirectResponse
+    {
+        $s = SocialSetting::current();
+        $s->update([
+            'publish_enabled' => $request->boolean('publish_enabled') && $s->metaConnected(),
+            'publish_facebook' => $request->boolean('publish_facebook'),
+            'publish_instagram' => $request->boolean('publish_instagram'),
+        ]);
+
+        return redirect()->to(route('social.index').'#meta')->with('status', $s->publish_enabled
+            ? 'Automatyczna publikacja włączona: zatwierdzone posty wyjdą o swoich godzinach.'
+            : 'Automatyczna publikacja wyłączona.');
+    }
+
+    /** „Opublikuj teraz” — od razu, bez czekania na godzinę (też ponowna próba po błędzie). */
+    public function publishNow(SocialPost $post, SocialPublisher $publisher): RedirectResponse
+    {
+        @set_time_limit(180);
+        if ($post->status === 'pending') {
+            $post->update(['status' => 'approved', 'approved_at' => now()]);
+        }
+        try {
+            $post = $publisher->publish($post);
+        } catch (Throwable $e) {
+            return back()->withErrors(['post' => $e->getMessage()]);
+        }
+
+        return $post->status === 'published'
+            ? redirect()->to(route('social.index').'#post-'.$post->id)->with('status', 'Opublikowano: '.$post->title)
+            : redirect()->to(route('social.index').'#post-'.$post->id)->withErrors(['post' => $post->error_message]);
+    }
+
+    /** @param array{id: string, name: string, token: string, ig_id: ?string, ig_username: ?string} $page */
+    private function connectPage(SocialSetting $s, array $page): RedirectResponse
+    {
+        $s->update([
+            'meta_page_id' => $page['id'], 'meta_page_name' => $page['name'], 'meta_page_token' => $page['token'],
+            'ig_user_id' => $page['ig_id'], 'ig_username' => $page['ig_username'], 'meta_connected_at' => now(),
+            'publish_instagram' => $page['ig_id'] !== null && $s->publish_instagram,
+        ]);
+        $msg = 'Połączono stronę „'.$page['name'].'”'.($page['ig_id'] ? ' i Instagram @'.$page['ig_username'] : '').'.';
+        if (! $page['ig_id']) {
+            return redirect()->to(route('social.index').'#meta')->with('status', $msg)
+                ->withErrors(['meta' => 'Ta strona nie ma połączonego konta firmowego Instagram — posty pójdą tylko na Facebooka, dopóki go nie połączysz (Meta Business Suite → Ustawienia → Konta na Instagramie), potem wklej token ponownie.']);
+        }
+
+        return redirect()->to(route('social.index').'#meta')->with('status', $msg.' Włącz „Publikuj automatycznie”, gdy będziesz gotowy.');
+    }
+
     /** Publiczna grafika (bez logowania) — Facebook i Instagram pobierają obraz z tego adresu. */
     public function image(string $token): BinaryFileResponse
     {
@@ -150,6 +255,6 @@ class SocialController extends Controller
 
     private function editable(SocialPost $post): bool
     {
-        return in_array($post->status, ['pending', 'approved', 'failed'], true);
+        return in_array($post->status, ['pending', 'approved', 'failed'], true) && ! $post->facebook_post_id && ! $post->instagram_media_id;
     }
 }

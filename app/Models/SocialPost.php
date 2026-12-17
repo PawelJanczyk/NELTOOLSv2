@@ -44,7 +44,14 @@ class SocialPost extends Model
     /** Publiczny adres grafiki — Facebook/Instagram pobierają obraz z tego adresu. */
     public function imageUrl(): ?string
     {
-        return $this->image_token ? route('social.image', ['token' => $this->image_token]) : null;
+        if (! $this->image_token) {
+            return null;
+        }
+        $base = (string) SocialSetting::current()->public_base_url;
+
+        return $base !== ''
+            ? rtrim($base, '/').'/social/obraz/'.$this->image_token.'.jpg'
+            : route('social.image', ['token' => $this->image_token]);
     }
 
     /** Link do produktu w sklepie z oznaczeniem źródła (widać w statystykach, ile wejść dały posty). */

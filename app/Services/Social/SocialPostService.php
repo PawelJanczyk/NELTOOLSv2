@@ -120,10 +120,11 @@ class SocialPostService
         $post->update(['caption' => $res['caption'], 'cost_pln' => $post->cost_pln + $res['cost_pln']]);
     }
 
-    /** Posty z minionych godzin, których nikt nie zatwierdził, nie wyjdą z opóźnieniem. */
+    /** Posty z minionych godzin (niezatwierdzone albo nieopublikowane) nie wyjdą z opóźnieniem. */
     public function expireOld(): int
     {
-        return SocialPost::where('status', 'pending')->where('scheduled_for', '<', now()->subHours(2))
+        return SocialPost::whereIn('status', ['pending', 'approved'])->where('scheduled_for', '<', now()->subHours(2))
+            ->whereNull('facebook_post_id')->whereNull('instagram_media_id')
             ->update(['status' => 'expired']);
     }
 
