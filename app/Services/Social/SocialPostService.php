@@ -140,7 +140,8 @@ class SocialPostService
         }
         $caption = $this->writer->write($p, $s);
         $token = Str::random(40);
-        $this->renderer->render($p, storage_path('app/social/'.$token.'.jpg'), (int) $s->free_shipping_from);
+        $recentFrames = SocialPost::whereNotNull('frame')->latest('id')->limit(3)->pluck('frame')->all();
+        $frame = $this->renderer->render($p, storage_path('app/social/'.$token.'.jpg'), (int) $s->free_shipping_from, null, $recentFrames);
 
         return SocialPost::create([
             'post_date' => $day->toDateString(),
@@ -161,6 +162,7 @@ class SocialPostService
             'reason' => mb_substr((string) $p['reason'], 0, 500),
             'source_image_url' => mb_substr((string) $p['image'], 0, 1000),
             'image_token' => $token,
+            'frame' => $frame !== '' ? $frame : null,
             'caption' => $caption['caption'],
             'hashtags' => $s->hashtags,
             'cost_pln' => $caption['cost_pln'],

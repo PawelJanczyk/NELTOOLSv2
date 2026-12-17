@@ -205,4 +205,48 @@ class SocialAgentTest extends TestCase
         $this->assertTrue(SocialPostService::isPrepareDue($s, Carbon::parse('2026-12-17 07:00', 'Europe/Warsaw')));
         $this->assertFalse(SocialPostService::isPrepareDue($s, Carbon::parse('2026-12-17 07:00', 'UTC')));
     }
+
+    public function test_frames_have_safe_window_and_rotate(): void
+    {
+        $frames = app(\App\Services\Social\SocialFrames::class);
+        $names = $frames->names();
+        $this->assertGreaterThanOrEqual(7, count($names));
+        foreach ($names as $n) {
+            [$x0, $y0, $x1, $y1] = $frames->window($n);
+            $this->assertGreaterThan(800, $x1 - $x0, $n);
+            $this->assertGreaterThan(800, $y1 - $y0, $n);
+        }
+        $avoid = array_slice($names, 0, 3);
+        for ($i = 0; $i < 20; $i++) {
+            $this->assertNotContains($frames->pick($avoid), $avoid);
+        }
+    }
+
+    public function test_renderer_uses_frame_and_long_texts_fit(): void
+    {
+        $img = imagecreatetruecolor(900, 600);
+        imagefilledrectangle($img, 0, 0, 900, 600, imagecolorallocate($img, 255, 255, 255));
+        imagefilledrectangle($img, 200, 100, 700, 500, imagecolorallocate($img, 40, 40, 40));
+        ob_start();
+        imagejpeg($img);
+        Http::fake(['*' => Http::response(ob_get_clean())]);
+
+        $r = app(SocialImageRenderer::class);
+        $out = storage_path('app/social/test-render.jpg');
+        $frame = $r->render([
+            'image' => 'https://cdn.shopify.com/x.jpg',
+            'title' => 'Bardzo długa nazwa produktu vidaXL która na pewno nie zmieści się w dwóch liniach tekstu na grafice posta w mediach społecznościowych',
+            'price' => 12549.99, 'compare_at' => 25499.99,
+        ], $out, 200, '02-granat');
+        $this->assertSame('02-granat', $frame);
+        [$w, $h] = getimagesize($out);
+        $this->assertSame([1080, 1350], [$w, $h]);
+
+        $lines = $r->wrap('Bardzo długa nazwa produktu która na pewno nie zmieści się w dwóch liniach tekstu na grafice', 33, 'Lora-SemiBold', 900, 2);
+        $this->assertCount(2, $lines);
+        $this->assertStringEndsWith('…', $lines[1]);
+        foreach ($lines as $l) {
+            $this->assertLessThanOrEqual(900, $r->width($l, 33, 'Lora-SemiBold'));
+        }
+    }
 }
