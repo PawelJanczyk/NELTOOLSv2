@@ -40,6 +40,7 @@ class SocialController extends Controller
             'tz' => SocialPostService::TZ,
             'pages' => session('meta_pages', []),
             'canPublish' => SocialPublisher::canPublish($s),
+            'publishLast' => Cache::get(\App\Console\Commands\SocialPublish::LAST_KEY),
         ]);
     }
 
