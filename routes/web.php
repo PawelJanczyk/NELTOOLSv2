@@ -106,6 +106,7 @@ Route::middleware('admin')->group(function () {
     Route::post('/social/{post}/opublikuj', [SocialController::class, 'publishNow'])->name('social.publish');
     Route::post('/social/{post}/tresc', [SocialController::class, 'update'])->name('social.update');
     Route::post('/social/{post}/zatwierdz', [SocialController::class, 'approve'])->name('social.approve');
+    Route::post('/social/{post}/cofnij-zatwierdzenie', [SocialController::class, 'unapprove'])->name('social.unapprove');
     Route::post('/social/{post}/pomin', [SocialController::class, 'skip'])->name('social.skip');
     Route::post('/social/{post}/zamien', [SocialController::class, 'replace'])->name('social.replace');
     Route::post('/social/{post}/nowa-ramka', [SocialController::class, 'reframe'])->name('social.reframe');
