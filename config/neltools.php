@@ -33,6 +33,11 @@ return [
     ],
 
     // Hurtownia DropXL (feed.vidaxl.io). Linki zawierają prywatny klucz — tylko w .env, nigdy w repo.
+    // Facebook + Instagram (Graph API). Token wklejany w panelu (zakładka Social), nie w .env.
+    'meta' => [
+        'graph_version' => env('META_GRAPH_VERSION', 'v24.0'),
+    ],
+
     'trends' => [
         'pause_ms' => (int) env('TRENDS_PAUSE_MS', 1500), // przerwa między zapytaniami do Google Trends
     ],

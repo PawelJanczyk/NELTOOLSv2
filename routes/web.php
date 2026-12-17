@@ -99,6 +99,11 @@ Route::middleware('admin')->group(function () {
     Route::post('/social/przygotuj', [SocialController::class, 'prepare'])->name('social.prepare');
     Route::get('/social/postep', [SocialController::class, 'status'])->name('social.status');
     Route::post('/social/ustawienia', [SocialController::class, 'saveSettings'])->name('social.settings');
+    Route::post('/social/meta/token', [SocialController::class, 'metaToken'])->name('social.meta.token');
+    Route::post('/social/meta/strona', [SocialController::class, 'metaPage'])->name('social.meta.page');
+    Route::post('/social/meta/odlacz', [SocialController::class, 'metaDisconnect'])->name('social.meta.disconnect');
+    Route::post('/social/meta/publikacja', [SocialController::class, 'metaPublishing'])->name('social.meta.publishing');
+    Route::post('/social/{post}/opublikuj', [SocialController::class, 'publishNow'])->name('social.publish');
     Route::post('/social/{post}/tresc', [SocialController::class, 'update'])->name('social.update');
     Route::post('/social/{post}/zatwierdz', [SocialController::class, 'approve'])->name('social.approve');
     Route::post('/social/{post}/pomin', [SocialController::class, 'skip'])->name('social.skip');
