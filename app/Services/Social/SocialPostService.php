@@ -78,6 +78,18 @@ class SocialPostService
             }
         }
 
+        // Posty przygotowane wcześniej w starym wyglądzie (bez ramki) — nowa grafika
+        foreach ($existing as $post) {
+            if ($post->frame === null && $this->canRerender($post)) {
+                try {
+                    $this->rerender($post);
+                    $log("Nowa grafika: {$post->title}");
+                } catch (Throwable $e) {
+                    $errors[] = "Grafika „{$post->title}”: ".$e->getMessage();
+                }
+            }
+        }
+
         $s->update([
             'last_prepared_at' => now(),
             'prepare_requested_at' => null,
@@ -167,6 +179,26 @@ class SocialPostService
             'hashtags' => $s->hashtags,
             'cost_pln' => $caption['cost_pln'],
         ]);
+    }
+
+    public function canRerender(SocialPost $post): bool
+    {
+        return in_array($post->status, ['pending', 'approved', 'failed'], true)
+            && ! $post->facebook_post_id && ! $post->instagram_media_id;
+    }
+
+    /** Nowa grafika (inna ramka) dla tego samego produktu. Nowy adres obrazka, żeby przeglądarka nie pokazała starego. */
+    public function rerender(SocialPost $post): void
+    {
+        $s = SocialSetting::current();
+        $token = Str::random(40);
+        $avoid = array_values(array_filter(array_merge(
+            [$post->frame],
+            SocialPost::whereNotNull('frame')->where('id', '!=', $post->id)->latest('id')->limit(3)->pluck('frame')->all(),
+        )));
+        $frame = $this->renderer->render($this->productArray($post), storage_path('app/social/'.$token.'.jpg'), (int) $s->free_shipping_from, null, $avoid);
+        $this->deleteImage($post);
+        $post->update(['image_token' => $token, 'frame' => $frame !== '' ? $frame : null]);
     }
 
     /** @return array<string, mixed> */

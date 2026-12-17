@@ -249,4 +249,38 @@ class SocialAgentTest extends TestCase
             $this->assertLessThanOrEqual(900, $r->width($l, 33, 'Lora-SemiBold'));
         }
     }
+
+    public function test_prepare_rerenders_old_look_posts_and_reframe_button(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-17 06:00', 'Europe/Warsaw')->utc());
+        $this->fakeAll([
+            $this->node(1, 'Fotel welurowy zielony', 'Fotele', 799, 10, 999),
+            $this->node(3, 'Stolik kawowy dębowy', 'Stoliki', 399, 5),
+            $this->node(4, 'Lampa stojąca', 'Lampy', 249, 6),
+        ]);
+        $service = app(SocialPostService::class);
+        $service->prepareDay();
+        $posts = SocialPost::orderBy('id')->get();
+        $this->assertCount(3, $posts);
+        $this->assertTrue($posts->every(fn ($p) => $p->frame !== null));
+
+        // symulacja postów zrobionych przed wdrożeniem ramek
+        SocialPost::query()->update(['frame' => null]);
+        $published = $posts[2];
+        $published->update(['status' => 'published', 'facebook_post_id' => 'fb1']);
+        $oldTokens = SocialPost::orderBy('id')->pluck('image_token')->all();
+
+        $res = $service->prepareDay();
+        $this->assertSame(0, $res['created']);
+        $after = SocialPost::orderBy('id')->get();
+        $this->assertNotNull($after[0]->frame);
+        $this->assertNotSame($oldTokens[0], $after[0]->image_token);
+        $this->assertFileExists($after[0]->imagePath());
+        $this->assertNull($after[2]->frame); // opublikowanego nie ruszamy
+        $this->assertSame($oldTokens[2], $after[2]->image_token);
+
+        $before = $after[1]->frame;
+        $this->admin()->post(route('social.reframe', $after[1]))->assertRedirect();
+        $this->assertNotSame($before, $after[1]->fresh()->frame);
+    }
 }

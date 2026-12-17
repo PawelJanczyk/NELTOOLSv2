@@ -46,7 +46,7 @@
                 <button class="btn" type="submit">Przygotuj posty teraz</button>
             </form>
         @endif
-        <span class="muted">Brakujące posty na dziś (jeśli godziny minęły — i tak zrobi podgląd). Koszt AI w tym miesiącu: {{ number_format($monthCost, 2, ',', ' ') }} zł.</span>
+        <span class="muted">Brakujące posty na dziś (jeśli godziny minęły — i tak zrobi podgląd) + nowe grafiki w ramkach dla postów w starym wyglądzie. Koszt AI w tym miesiącu: {{ number_format($monthCost, 2, ',', ' ') }} zł.</span>
     </div>
 </div>
 
@@ -91,6 +91,7 @@
                         @endif
                         <form method="POST" action="{{ route('social.rewrite', $post) }}">@csrf<button class="btn secondary" type="submit">Napisz treść od nowa</button></form>
                         <form method="POST" action="{{ route('social.replace', $post) }}">@csrf<button class="btn secondary" type="submit">Inny produkt</button></form>
+                        <form method="POST" action="{{ route('social.reframe', $post) }}">@csrf<button class="btn secondary" type="submit">Inna ramka</button></form>
                         <form method="POST" action="{{ route('social.skip', $post) }}">@csrf<button class="btn ghost" type="submit">Pomiń</button></form>
                     </div>
                 @else
