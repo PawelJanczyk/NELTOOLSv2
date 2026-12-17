@@ -104,18 +104,27 @@
         <p class="muted" style="margin-top:0">Pobieramy plik stanów i cen DropXL (ok. 18 MB) i wysyłamy do Shopify tylko to, co się zmieniło.
             Stan 0 = produkt zostaje jako wyprzedany. Zniknął z oferty = stan 0 i szkic. Stan powyżej 3 = produkt aktywny i w kanałach sprzedaży (także gdy wróci). Nic nie kasujemy.</p>
         @php($os = $offer['state'] ?? 'idle')
-        @if($os === 'completed')
-            <p style="margin:0 0 8px">Ostatnio {{ $offer['finished_at'] ?? '' }}: zmienione stany {{ $offer['stock_changed'] }}, ceny {{ $offer['price_changed'] }}, do szkicu {{ $offer['to_draft'] }}, wróciło {{ $offer['back'] }}, aktywowane {{ $offer['activated'] ?? 0 }}, błędy {{ $offer['errors'] }}.</p>
+        @php($offerBusy = app(\App\Services\DropXl\DropXlOfferSync::class)->isBusy())
+        <div id="offer-live" @unless($offerBusy) hidden @endunless>
+            <p style="margin:0 0 6px"><span class="spin" style="border-color:rgba(127,127,127,.3);border-top-color:var(--accent)"></span>
+                <strong id="offer-text">{{ $os === 'queued' ? 'Zlecone — rusza na serwerze (do 1 min)…' : 'Trwa…' }}</strong></p>
+            <div class="dxl-bar"><div id="offer-fill" style="width:0%"></div><span id="offer-pct"></span></div>
+            <p class="muted" style="margin:6px 0 8px">Działa na serwerze — możesz zamknąć stronę.</p>
+        </div>
+        @if($offerBusy)
+        @elseif($os === 'completed')
+            <p style="margin:0 0 8px">Ostatnio {{ $offer['finished_at'] ?? '' }}: zmienione stany {{ $offer['stock_changed'] }}, ceny {{ $offer['price_changed'] }}, do szkicu {{ $offer['to_draft'] }}, wróciło {{ $offer['back'] }}, aktywowane {{ $offer['activated'] ?? 0 }}, błędy {{ $offer['errors'] }}.
+                @if(! empty($offer['report_id']))<a href="{{ route('dropxl.report', $offer['report_id']) }}">raport →</a>@endif</p>
         @elseif($os === 'failed')
             <p style="margin:0 0 8px">Ostatnia aktualizacja przerwana {{ $offer['finished_at'] ?? '' }}: {{ $offer['error'] ?? '' }}</p>
-        @elseif($os === 'running')
-            <p style="margin:0 0 8px"><strong>Trwa…</strong> {{ $offer['done'] ?? 0 }} / {{ $offer['total'] ?? '?' }}</p>
+        @elseif(in_array($os, ['queued', 'running'], true))
+            <p style="margin:0 0 8px">Poprzednia aktualizacja nie dokończyła się (przerwana) — kliknij jeszcze raz.</p>
         @else
             <p class="muted" style="margin:0 0 8px">Jeszcze nie uruchomiono.</p>
         @endif
         <form method="POST" action="{{ route('dropxl.offer') }}">
             @csrf
-            <button type="submit" class="btn secondary" @disabled($blocker || ! $offerConfigured)>Aktualizuj stany i ceny teraz</button>
+            <button type="submit" class="btn secondary" @disabled($blocker || ! $offerConfigured || $offerBusy)>Aktualizuj stany i ceny teraz</button>
             @unless($offerConfigured)<span class="muted">— brak linku do pliku stanów (zakładka 1)</span>@endunless
         </form>
     </div>
@@ -263,6 +272,25 @@
         setTimeout(tick, 2000);
     }
     tick();
+})();
+</script>
+@endif
+@if($offerBusy)
+<script>
+(function () {
+    async function t() {
+        let d;
+        try { d = await (await fetch(@json(route('dropxl.offer.status')), {headers: {'Accept': 'application/json'}})).json(); }
+        catch (e) { return setTimeout(t, 4000); }
+        if (!d.busy) { location.reload(); return; }
+        const pct = d.total ? Math.round(100 * (d.done || 0) / d.total) : 0;
+        document.getElementById('offer-fill').style.width = pct + '%';
+        document.getElementById('offer-pct').textContent = d.total ? pct + '%' : '';
+        document.getElementById('offer-text').textContent = d.state === 'queued' ? 'Zlecone — rusza na serwerze (do 1 min)…'
+            : (d.stage === 'pobieranie' ? 'Pobieram plik stanów i cen…' : 'Aktualizuję: ' + (d.done || 0) + ' z ' + (d.total || '?') + ' produktów');
+        setTimeout(t, 3000);
+    }
+    t();
 })();
 </script>
 @endif

@@ -257,16 +257,21 @@ class DropXlController extends Controller
         if (! $sync->isConfigured()) {
             return redirect()->route('dropxl.import')->withErrors(['import' => 'Brak linku do pliku stanów i cen (zakładka 1 → Źródło danych).']);
         }
-        if (! $catalog->launchInBackground('dropxl:offer', 'dropxl-offer.log')) {
-            @set_time_limit(600);
-            try {
-                $sync->run();
-            } catch (\Throwable $e) {
-                return redirect()->route('dropxl.import')->withErrors(['import' => $e->getMessage()]);
-            }
+        if ($sync->isBusy()) {
+            return redirect()->route('dropxl.import')->with('status', 'Aktualizacja stanów i cen już trwa — postęp w ramce „Stany i ceny”.');
         }
+        // Nigdy w żądaniu przeglądarki (limit czasu serwera) — zlecenie dla procesu na serwerze.
+        $sync->request();
+        $catalog->launchInBackground('dropxl:offer --zlecone', 'dropxl-offer.log');
 
-        return redirect()->route('dropxl.import')->with('status', 'Aktualizacja stanów i cen ruszyła (trwa 1–3 minuty).');
+        return redirect()->route('dropxl.import')->with('status', 'Przeliczanie cen i stanów zlecone — ruszy na serwerze w ciągu minuty, możesz zamknąć stronę.');
+    }
+
+    public function offerStatus(): JsonResponse
+    {
+        $sync = app(\App\Services\DropXl\DropXlOfferSync::class);
+
+        return response()->json($sync->status() + ['busy' => $sync->isBusy()]);
     }
 
     /**

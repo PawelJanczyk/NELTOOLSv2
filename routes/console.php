@@ -71,6 +71,14 @@ Schedule::command('dropxl:offer')
         }
     });
 
+// DropXL: „Przelicz ceny / Aktualizuj stany teraz” z panelu — wykonuje serwer (nie żądanie przeglądarki, które ma limit czasu).
+Schedule::command('dropxl:offer --zlecone')
+    ->everyMinute()
+    ->name('dropxl-offer-zlecone')
+    ->withoutOverlapping(30)
+    ->runInBackground()
+    ->when(fn (): bool => \Illuminate\Support\Facades\Cache::has(\App\Services\DropXl\DropXlOfferSync::REQUEST_KEY));
+
 // Agent trendów: raport o godzinach z ustawień (czas polski) albo zlecony przyciskiem "Odśwież teraz".
 Schedule::command('trends:report')
     ->everyMinute()

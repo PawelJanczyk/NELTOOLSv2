@@ -335,4 +335,23 @@ class DropXlPicksAndOfferTest extends TestCase
         // wyczyszczenie = wraca do kategorii
         $this->admin()->postJson('/dropxl/produkty/cena', ['sku' => '1'])->assertJson(['price' => 135.99]);
     }
+
+    public function test_offer_button_only_queues_for_server_and_shows_progress(): void
+    {
+        DropxlSetting::current()->update(['offer_url' => 'https://feed.example/offer.csv']);
+        Http::fake();   // nic nie może pójść w świat w trakcie żądania przeglądarki
+
+        $this->admin()->post('/dropxl/stany')->assertRedirect('/dropxl/import')->assertSessionHas('status');
+        Http::assertNothingSent();
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has(DropXlOfferSync::REQUEST_KEY));
+        $this->admin()->getJson('/dropxl/stany/postep')->assertJson(['state' => 'queued', 'busy' => true]);
+        $this->admin()->get('/dropxl/import')->assertSee('rusza na serwerze');
+
+        // drugie kliknięcie nie dubluje
+        $this->admin()->post('/dropxl/stany')->assertSessionHas('status', fn ($m) => str_contains($m, 'już trwa'));
+
+        // bez zlecenia komenda nic nie robi; ze zleceniem zdejmuje je i rusza
+        \Illuminate\Support\Facades\Cache::forget(DropXlOfferSync::REQUEST_KEY);
+        $this->artisan('dropxl:offer --zlecone')->expectsOutput('Brak zlecenia.')->assertExitCode(0);
+    }
 }
