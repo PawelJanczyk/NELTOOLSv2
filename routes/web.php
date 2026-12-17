@@ -45,6 +45,8 @@ Route::middleware('admin')->group(function () {
     Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
     Route::get('/ustawienia', [SettingsController::class, 'general'])->name('settings.general');
     Route::post('/ustawienia/kanaly', [SettingsController::class, 'saveChannels'])->name('settings.channels');
+    Route::post('/ustawienia/poczta', [SettingsController::class, 'saveMail'])->name('settings.mail');
+    Route::post('/ustawienia/poczta/test', [SettingsController::class, 'testMail'])->name('settings.mailtest');
     Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');
     Route::post('/settings/preview-price', [SettingsController::class, 'previewPrice'])->name('settings.preview');
 

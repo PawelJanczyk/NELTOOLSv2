@@ -49,7 +49,7 @@
     <div class="banner-dry">Automatyczne raporty są wyłączone (Ustawienia na dole strony). Przycisk „Odśwież raport teraz” działa dalej.</div>
 @endif
 @if(! $mailConfigured && $settings->email)
-    <div class="banner-dry">E-mail: serwer nie ma jeszcze skonfigurowanej wysyłki poczty, więc raport jest na razie tylko tutaj w panelu.</div>
+    <div class="banner-dry">E-mail: wysyłka poczty nie jest ustawiona, więc raport jest na razie tylko tutaj w panelu. <a href="{{ route('settings.general') }}#poczta">Ustaw pocztę →</a></div>
 @endif
 @if($lastFailed)
     <div class="flash err">Ostatni raport ({{ $lastFailed->created_at->setTimezone($tz)->format('d.m H:i') }}) nie powstał: {{ $lastFailed->error_message }}</div>

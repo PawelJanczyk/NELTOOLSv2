@@ -86,6 +86,7 @@ class TrendsAgentTest extends TestCase
     public function test_full_report_matches_catalog_and_sends_mail(): void
     {
         Mail::fake();
+        config(['mail.default' => 'smtp']); // prawdziwa wysyłka ustawiona
         $this->configure();
         $this->seedCatalog();
         $this->fakeHttp([
