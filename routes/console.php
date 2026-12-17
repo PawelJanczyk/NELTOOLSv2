@@ -111,3 +111,30 @@ Schedule::command('dropxl:import --kolejka')
             return false;
         }
     });
+
+// Agent postów FB/IG: codzienne przygotowanie postów (godzina z ustawień, czas polski) albo zlecone przyciskiem.
+Schedule::command('social:prepare')
+    ->everyMinute()
+    ->name('social-prepare')
+    ->withoutOverlapping(30)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            return \App\Services\Social\SocialPostService::isPrepareDue(\App\Models\SocialSetting::current());
+        } catch (\Throwable) {
+            return false;
+        }
+    });
+
+Schedule::command('social:prepare --queued')
+    ->everyMinute()
+    ->name('social-prepare-queued')
+    ->withoutOverlapping(30)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            return \App\Models\SocialSetting::current()->prepare_requested_at !== null;
+        } catch (\Throwable) {
+            return false;
+        }
+    });

@@ -102,6 +102,7 @@
                 <a href="{{ route('sync.index') }}" class="{{ request()->routeIs('sync.*') ? 'active' : '' }}">Synchronizacja</a>
                 <a href="{{ route('dropxl.index') }}" class="{{ request()->routeIs('dropxl.*') ? 'active' : '' }}">DropXL</a>
                 <a href="{{ route('trends.index') }}" class="{{ request()->routeIs('trends.*') ? 'active' : '' }}">Trendy</a>
+                <a href="{{ route('social.index') }}" class="{{ request()->routeIs('social.*') ? 'active' : '' }}">Social</a>
                 <a href="{{ route('reports.index') }}" class="{{ request()->routeIs('reports.*') ? 'active' : '' }}">Raporty</a>
                 <a href="{{ route('prices.index') }}" class="{{ request()->routeIs('prices.*') ? 'active' : '' }}">
                     <span>Zmiany cen</span>

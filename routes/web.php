@@ -8,6 +8,7 @@ use App\Http\Controllers\PriceApprovalController;
 use App\Http\Controllers\ProductHistoryController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\SettingsController;
+use App\Http\Controllers\SocialController;
 use App\Http\Controllers\SyncController;
 use App\Http\Controllers\TrendController;
 use Illuminate\Support\Facades\Route;
@@ -16,6 +17,10 @@ Route::middleware('guest.admin')->group(function () {
     Route::get('/login', [AuthController::class, 'show'])->name('login');
     Route::post('/login', [AuthController::class, 'login'])->name('login.attempt');
 });
+
+// Grafiki postów — publicznie (Facebook i Instagram pobierają obraz z adresu), adres to losowy 40-znakowy klucz.
+Route::get('/social/obraz/{token}.jpg', [SocialController::class, 'image'])
+    ->where('token', '[A-Za-z0-9]{40}')->name('social.image');
 
 Route::middleware('admin')->group(function () {
     Route::get('/', DashboardController::class)->name('dashboard');
@@ -85,4 +90,15 @@ Route::middleware('admin')->group(function () {
     Route::get('/google/callback', [GoogleController::class, 'callback'])->name('google.callback');
     Route::post('/google/wybor', [GoogleController::class, 'saveTargets'])->name('google.targets');
     Route::post('/google/odlacz', [GoogleController::class, 'disconnect'])->name('google.disconnect');
+
+    // Agent postów na Facebooka i Instagram — etap 1: przygotowanie i akceptacja (bez publikacji)
+    Route::get('/social', [SocialController::class, 'index'])->name('social.index');
+    Route::post('/social/przygotuj', [SocialController::class, 'prepare'])->name('social.prepare');
+    Route::get('/social/postep', [SocialController::class, 'status'])->name('social.status');
+    Route::post('/social/ustawienia', [SocialController::class, 'saveSettings'])->name('social.settings');
+    Route::post('/social/{post}/tresc', [SocialController::class, 'update'])->name('social.update');
+    Route::post('/social/{post}/zatwierdz', [SocialController::class, 'approve'])->name('social.approve');
+    Route::post('/social/{post}/pomin', [SocialController::class, 'skip'])->name('social.skip');
+    Route::post('/social/{post}/zamien', [SocialController::class, 'replace'])->name('social.replace');
+    Route::post('/social/{post}/nowa-tresc', [SocialController::class, 'rewrite'])->name('social.rewrite');
 });
