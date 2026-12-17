@@ -29,6 +29,9 @@ class DropXlOfferSync
 
     public const MIN_ROWS = 100000;
 
+    /** Zlecenie z panelu — wykona je proces na serwerze (harmonogram co minutę), nie przeglądarka. */
+    public const REQUEST_KEY = 'dropxl:offer_requested';
+
     /** Od jakiego stanu produkt ma być aktywny (stan > 3). */
     public const ACTIVATE_ABOVE = 3;
 
@@ -42,6 +45,21 @@ class DropXlOfferSync
     public function status(): array
     {
         return Cache::get(self::STATUS_KEY, ['state' => 'idle']);
+    }
+
+    /** Czy aktualizacja właśnie trwa (status odświeżany w trakcie; po 10 min ciszy uznajemy, że padła). */
+    public function isBusy(): bool
+    {
+        $s = $this->status();
+
+        return in_array($s['state'] ?? null, ['queued', 'running'], true) && (time() - ($s['updated'] ?? 0)) < 600;
+    }
+
+    /** Zleca aktualizację — ruszy na serwerze w ciągu minuty. */
+    public function request(): void
+    {
+        Cache::forever(self::REQUEST_KEY, time());
+        $this->saveStatus(['state' => 'queued', 'stage' => 'czeka na serwer (do 1 min)']);
     }
 
     public function isConfigured(): bool
