@@ -101,6 +101,21 @@ class SocialController extends Controller
         return redirect()->to(route('social.index').'#post-'.$new->id)->with('status', 'Nowy produkt: '.$new->title);
     }
 
+    public function reframe(SocialPost $post, SocialPostService $service): RedirectResponse
+    {
+        @set_time_limit(120);
+        if (! $service->canRerender($post)) {
+            return back()->withErrors(['post' => 'Tego posta nie można już zmienić.']);
+        }
+        try {
+            $service->rerender($post);
+        } catch (Throwable $e) {
+            return back()->withErrors(['post' => 'Nie udało się zrobić nowej grafiki: '.$e->getMessage()]);
+        }
+
+        return redirect()->to(route('social.index').'#post-'.$post->id)->with('status', 'Nowa grafika (ramka: '.$post->frame.').');
+    }
+
     public function rewrite(SocialPost $post, SocialPostService $service): RedirectResponse
     {
         @set_time_limit(120);
