@@ -29,18 +29,35 @@ class DropXlPricing
      */
     public function quote(float $b2bNet, ?float $webshopPrice, DropxlSetting $s, ?float $categoryMarkup = null): array
     {
-        $vat = 1 + $s->vat_percent / 100;
+        return $this->quoteWith($b2bNet, $webshopPrice, $this->config($s), $categoryMarkup);
+    }
+
+    /** Ustawienia cen jako zwykła tablica — odczyt pól modelu jest wolny, a candidates() liczy dziesiątki tysięcy cen. */
+    private function config(DropxlSetting $s): array
+    {
+        return [
+            'vat' => 1 + $s->vat_percent / 100,
+            'mode' => $s->price_mode,
+            'correction' => (float) $s->webshop_correction_percent,
+            'markup' => (float) $s->markup_percent,
+            'rounding' => $s->rounding_mode,
+        ];
+    }
+
+    private function quoteWith(float $b2bNet, ?float $webshopPrice, array $c, ?float $categoryMarkup): array
+    {
+        $vat = $c['vat'];
         $costGross = $b2bNet * $vat;
         $markup = null;
 
-        if ($s->price_mode === 'vs_webshop' && $webshopPrice !== null && $webshopPrice > 0) {
-            $raw = $webshopPrice * (1 + $s->webshop_correction_percent / 100);
+        if ($c['mode'] === 'vs_webshop' && $webshopPrice !== null && $webshopPrice > 0) {
+            $raw = $webshopPrice * (1 + $c['correction'] / 100);
         } else {
-            $markup = $categoryMarkup ?? $s->markup_percent;
+            $markup = $categoryMarkup ?? $c['markup'];
             $raw = $costGross * (1 + $markup / 100);
         }
 
-        $price = $this->calculator->applyRounding(max(0.0, $raw), $s->rounding_mode);
+        $price = $this->calculator->applyRounding(max(0.0, $raw), $c['rounding']);
         $priceNet = $price / $vat;
         $profit = $priceNet - $b2bNet;
 
@@ -135,44 +152,65 @@ class DropXlPricing
         $items = [];
         $total = 0;
 
-        DropxlProduct::query()
-            ->select(['id', 'sku', 'ean', 'title', 'category_path', 'stock', 'b2b_price', 'webshop_price', 'parcel_or_pallet', 'packages', 'images'])
-            ->orderBy('id')
-            ->chunk(2000, function ($chunk) use (&$items, &$excluded, &$total, $s, $overrides): void {
+        // Szybko: bez modeli Eloquent i bez tytułów/zdjęć (te dociąga withDetails() tylko dla wyświetlanych wierszy).
+        // Narzut kategorii liczony raz na ścieżkę, nie dla każdego produktu.
+        $markupByPath = [];
+        $rules = $this->productRules();
+        $cfg = $this->config($s);
+        $minStock = (int) $s->min_stock;
+        $excludePallet = (bool) $s->exclude_pallet;
+        $maxPackages = $s->max_packages;
+        $minPrice = $s->min_price;
+        $maxPrice = $s->max_price;
+        $minProfit = $s->min_profit_pln;
+        DropxlProduct::query()->toBase()
+            ->select(['id', 'sku', 'category_path', 'stock', 'b2b_price', 'webshop_price', 'parcel_or_pallet', 'packages'])
+            ->chunkById(5000, function ($chunk) use (&$items, &$excluded, &$total, &$markupByPath, $rules, $s, $cfg, $overrides, $minStock, $excludePallet, $maxPackages, $minPrice, $maxPrice, $minProfit): void {
                 foreach ($chunk as $p) {
                     $total++;
-                    if ($p->stock < $s->min_stock) {
+                    $stock = (int) $p->stock;
+                    if ($stock < $minStock) {
                         $excluded['stock']++;
                         continue;
                     }
-                    if ($s->exclude_pallet && $p->parcel_or_pallet === 'pallet') {
+                    if ($excludePallet && $p->parcel_or_pallet === 'pallet') {
                         $excluded['pallet']++;
                         continue;
                     }
-                    if ($s->max_packages !== null && $p->packages !== null && $p->packages > $s->max_packages) {
+                    if ($maxPackages !== null && $p->packages !== null && (int) $p->packages > $maxPackages) {
                         $excluded['packages']++;
                         continue;
                     }
-                    if ($p->b2b_price === null || $p->b2b_price <= 0) {
+                    $b2b = $p->b2b_price === null ? null : (float) $p->b2b_price;
+                    if ($b2b === null || $b2b <= 0) {
                         $excluded['no_price']++;
                         continue;
                     }
-                    $q = $this->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $s, $overrides);
-                    if (($s->min_price !== null && $q['price'] < $s->min_price) || ($s->max_price !== null && $q['price'] > $s->max_price)) {
+                    $webshop = $p->webshop_price === null ? null : (float) $p->webshop_price;
+                    $sku = (string) $p->sku;
+                    $path = (string) $p->category_path;
+                    if (isset($rules[$sku])) {
+                        $q = $this->quoteFor($sku, $path, $b2b, $webshop, $s, $overrides);
+                    } else {
+                        if (! array_key_exists($path, $markupByPath)) {
+                            $markupByPath[$path] = $this->markupForPath($path, $overrides);
+                        }
+                        $q = $this->quoteWith($b2b, $webshop, $cfg, $markupByPath[$path]) + ['rule' => null];
+                    }
+                    if (($minPrice !== null && $q['price'] < $minPrice) || ($maxPrice !== null && $q['price'] > $maxPrice)) {
                         $excluded['price_range']++;
                         continue;
                     }
-                    if ($q['profit_net'] < $s->min_profit_pln) {
+                    if ($q['profit_net'] < $minProfit) {
                         $excluded['min_profit']++;
                         continue;
                     }
                     $items[] = [
-                        'id' => $p->id, 'sku' => $p->sku, 'title' => $p->title, 'category_path' => $p->category_path,
-                        'stock' => $p->stock, 'b2b_price' => $p->b2b_price, 'webshop_price' => $p->webshop_price,
-                        'image' => $p->images[0] ?? null,
+                        'id' => (int) $p->id, 'sku' => $sku, 'category_path' => $path,
+                        'stock' => $stock, 'b2b_price' => $b2b, 'webshop_price' => $webshop,
                     ] + $q;
                 }
-            });
+            }, 'id');
 
         // Limit na kategorię: zostawiamy produkty z największym stanem.
         if ($s->max_per_category !== null && $s->max_per_category > 0) {
@@ -192,5 +230,26 @@ class DropXlPricing
         }
 
         return ['items' => $items, 'excluded' => $excluded, 'total' => $total];
+    }
+
+    /**
+     * Dociąga tytuł i pierwsze zdjęcie dla podanych pozycji (np. jednej strony tabeli).
+     *
+     * @param array<int, array<string, mixed>> $items
+     * @return array<int, array<string, mixed>>
+     */
+    public function withDetails(array $items): array
+    {
+        $ids = array_column($items, 'id');
+        $rows = $ids === [] ? collect() : DropxlProduct::query()->toBase()->whereIn('id', $ids)->get(['id', 'title', 'images'])->keyBy('id');
+        foreach ($items as &$it) {
+            $r = $rows[$it['id']] ?? null;
+            $images = $r ? json_decode((string) $r->images, true) : null;
+            $it['title'] = $r->title ?? ($it['title'] ?? '');
+            $it['image'] = is_array($images) ? ($images[0] ?? null) : null;
+        }
+        unset($it);
+
+        return $items;
     }
 }

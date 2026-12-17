@@ -23,6 +23,24 @@ class SettingsController extends Controller
         ]);
     }
 
+    /** Ustawienia wspólne dla wszystkich dostawców (Songmics, DropXL): kanały sprzedaży, stan połączenia ze Shopify, AI. */
+    public function general(ShopifyClient $shopify): View
+    {
+        return view('settings.general', [
+            'settings' => SyncSetting::current(),
+            'shopifyConfigured' => $shopify->isConfigured(),
+            'writesEnabled' => $shopify->writesEnabled(),
+        ]);
+    }
+
+    public function saveChannels(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['sales_channels' => ['nullable', 'string', 'max:500']]);
+        SyncSetting::current()->update(['sales_channels' => trim((string) ($data['sales_channels'] ?? ''))]);
+
+        return redirect()->route('settings.general')->with('status', 'Zapisano kanały sprzedaży.');
+    }
+
     public function update(Request $request): RedirectResponse
     {
         $data = $request->validate([
@@ -38,7 +56,6 @@ class SettingsController extends Controller
             'create_collections' => ['nullable', 'boolean'],
             'auto_taxonomy' => ['nullable', 'boolean'],
             'save_seo_meta' => ['nullable', 'boolean'],
-            'sales_channels' => ['nullable', 'string', 'max:500'],
             'auto_activate_drafts' => ['nullable', 'boolean'],
             'auto_activate_above' => ['nullable', 'integer', 'min:0', 'max:100000'],
             'delivery_note' => ['nullable', 'string', 'max:200'],
@@ -70,7 +87,6 @@ class SettingsController extends Controller
             'create_collections' => $request->boolean('create_collections'),
             'auto_taxonomy' => $request->boolean('auto_taxonomy'),
             'save_seo_meta' => $request->boolean('save_seo_meta'),
-            'sales_channels' => $data['sales_channels'] ?? '',
             'draft_missing_products' => $request->boolean('draft_missing_products'),
             'auto_activate_drafts' => $request->boolean('auto_activate_drafts'),
             'auto_activate_above' => (int) ($data['auto_activate_above'] ?? 3),

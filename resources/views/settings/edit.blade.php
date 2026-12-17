@@ -1,8 +1,9 @@
 @extends('layouts.app')
-@section('title', 'Ustawienia')
+@section('title', 'Ustawienia Songmics')
 @section('content')
-<h1>Ustawienia</h1>
-<p class="sub">Źródło CSV, ceny, marża, automat i konfiguracja Shopify</p>
+@include('songmics._tabs')
+<h1>Ustawienia Songmics / Vasagle</h1>
+<p class="sub">Źródło CSV, ceny, marża i automat synchronizacji Songmics. Ustawienia wspólne (kanały sprzedaży, połączenie z Shopify) są w zakładce <a href="{{ route('settings.general') }}">Ustawienia</a>.</p>
 
 <form method="POST" action="{{ route('settings.update') }}">
     @csrf
@@ -176,11 +177,7 @@
             <input type="text" name="delivery_note" value="{{ old('delivery_note', $settings->delivery_note) }}" placeholder="Przybliżony termin dostawy: 5 dni roboczych.">
             <p class="muted" style="font-size:13px;margin:6px 0 0">Zostaw puste, jeśli nie chcesz doklejać. Kolekcje tworzą się automatycznie z kategorii pliku; taksonomia to kategoria Google/Shopify (ważna dla Merchant Center).</p>
         </div>
-        <div class="field">
-            <label>Kanały sprzedaży dla nowych produktów (nazwy po przecinku)</label>
-            <input type="text" name="sales_channels" value="{{ old('sales_channels', $settings->sales_channels) }}" placeholder="Sklep online,Shop,Google & YouTube,Facebook & Instagram">
-            <p class="muted" style="font-size:13px;margin:6px 0 0">Na tych kanałach publikowane są nowe produkty ACTIVE. Nazwy muszą dokładnie odpowiadać kanałom w Shopify. Puste = wszystkie dostępne.</p>
-        </div>
+        <p class="muted" style="font-size:13px">Kanały sprzedaży, na których publikowane są nowe produkty, ustawiasz w zakładce <a href="{{ route('settings.general') }}">Ustawienia</a> (wspólne dla Songmics i DropXL).</p>
         <div class="field">
             <label class="toggle"><input type="checkbox" name="draft_missing_products" value="1" @checked(old('draft_missing_products', $settings->draft_missing_products ?? true))> Sieroty (znikłe z pliku) ustawiaj jako wersja robocza (draft)</label>
             <p class="muted" style="font-size:13px;margin:6px 0 0">Gdy włączone, produkty których nie ma już w pliku dostają stan 0 i są chowane ze sklepu (draft). Wykluczeni dostawcy (vidaXL, www.NELHOME.pl) są pomijani.</p>
@@ -221,19 +218,6 @@
     </div>
 </form>
 
-<div class="panel" style="margin-top:18px">
-    <h2 style="margin-top:0">Status Shopify</h2>
-    <table>
-        <tr><td class="muted">Domena sklepu</td><td>{{ config('neltools.shopify.shop_domain') ?: '— nie ustawiono —' }}</td></tr>
-        <tr><td class="muted">Token Admin API</td><td>{{ config('neltools.shopify.admin_access_token') ? '✓ ustawiony' : '✗ brak' }}</td></tr>
-        <tr><td class="muted">Location ID</td><td>{{ config('neltools.shopify.location_id') ?: '— brak —' }}</td></tr>
-        <tr><td class="muted">Wersja API</td><td>{{ config('neltools.shopify.api_version') }}</td></tr>
-        <tr><td class="muted">Zapisy do Shopify</td><td>
-            @if($writesEnabled)<span class="badge invalid">WŁĄCZONE (live)</span>@else<span class="badge existing">wyłączone (dry-run)</span>@endif
-        </td></tr>
-    </table>
-    <p class="muted" style="font-size:13px;margin-bottom:0">Token i przełącznik zapisów ustawiasz w pliku <code>.env</code> na serwerze — nie w panelu (bezpieczeństwo).</p>
-</div>
 
 <script>
 const P = 100;

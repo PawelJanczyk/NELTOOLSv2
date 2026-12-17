@@ -99,7 +99,7 @@ class DropXlController extends Controller
         $perPage = 50;
         $page = max(1, (int) $request->query('page', 1));
         $paginator = new LengthAwarePaginator(
-            array_slice($items, ($page - 1) * $perPage, $perPage),
+            $pricing->withDetails(array_slice($items, ($page - 1) * $perPage, $perPage)),
             count($items), $perPage, $page,
             ['path' => route('dropxl.prices'), 'query' => ['sort' => $sort]],
         );
@@ -299,12 +299,30 @@ class DropXlController extends Controller
     private function categoryRows(): array
     {
         $taxonomy = app(\App\Services\DropXl\DropXlTaxonomy::class);
-        $stats = DropxlProduct::query()
+        // Liczniki zbierane raz: każda ścieżka produktu dolicza się do siebie i do wszystkich przodków
+        // (wcześniej: każda kategoria × każda ścieżka — przy tysiącach kategorii trwało to wiele sekund).
+        $countByPath = [];
+        $googleByPath = [];
+        foreach (DropxlProduct::query()->toBase()
             ->selectRaw('category_path, google_category_id, count(*) as n')
-            ->groupBy('category_path', 'google_category_id')->get();
+            ->groupBy('category_path', 'google_category_id')->get() as $st) {
+            $acc = [];
+            $n = (int) $st->n;
+            $g = (string) $st->google_category_id;
+            foreach (explode(' > ', (string) $st->category_path) as $seg) {
+                $acc[] = $seg;
+                $k = implode(' > ', $acc);
+                $countByPath[$k] = ($countByPath[$k] ?? 0) + $n;
+                $googleByPath[$k][$g] = ($googleByPath[$k][$g] ?? 0) + $n;
+            }
+        }
         $selected = DropxlCategory::where('selected', true)->pluck('path')->all();
         $rows = [];
         foreach (DropxlCategory::orderBy('path')->get() as $c) {
+            $count = $countByPath[$c->path] ?? 0;
+            if ($count === 0) {
+                continue;
+            }
             $inSelection = false;
             foreach ($selected as $s) {
                 if ($c->path === $s || str_starts_with($c->path, $s.' > ')) {
@@ -315,17 +333,7 @@ class DropXlController extends Controller
             if (! $inSelection) {
                 continue;
             }
-            $count = 0;
-            $google = [];
-            foreach ($stats as $st) {
-                if ($st->category_path === $c->path || str_starts_with($st->category_path, $c->path.' > ')) {
-                    $count += $st->n;
-                    $google[$st->google_category_id] = ($google[$st->google_category_id] ?? 0) + $st->n;
-                }
-            }
-            if ($count === 0) {
-                continue;
-            }
+            $google = $googleByPath[$c->path];
             arsort($google);
             $names = [];
             foreach (array_slice(array_keys($google), 0, 3) as $g) {
@@ -546,6 +554,14 @@ class DropXlController extends Controller
         return $q;
     }
 
+    /** Zmienia się po każdej zakończonej synchronizacji katalogu (i przy zmianie liczby produktów). */
+    private function catalogCacheKey(): string
+    {
+        $run = DropxlCatalogRun::where('status', 'completed')->latest('id')->first(['id', 'finished_at']);
+
+        return ($run?->id ?? 0).'-'.($run?->finished_at?->timestamp ?? 0).'-'.DropxlProduct::count();
+    }
+
     public const PER_PAGE_OPTIONS = [48, 100, 200];
 
     /** Ile produktów na stronie: wybór z listy, zapamiętany w sesji (domyślnie 100). */
@@ -569,17 +585,23 @@ class DropXlController extends Controller
         $products = $this->productQuery($request)->orderByDesc('stock')->orderBy('sku')->paginate($perPage)->withQueryString();
         $skus = $products->pluck('sku')->all();
 
-        // Podkategorie do filtra: wszystkie ścieżki pobranych produktów i ich przodkowie (bez liczenia od nowa całego drzewa).
-        $paths = [];
-        foreach (DropxlProduct::query()->selectRaw('category_path, count(*) as n')->groupBy('category_path')->get() as $row) {
-            $acc = [];
-            foreach (explode(' > ', $row->category_path) as $seg) {
-                $acc[] = $seg;
-                $k = implode(' > ', $acc);
-                $paths[$k] = ($paths[$k] ?? 0) + $row->n;
+        // Liczniki zależą tylko od pobranego katalogu — liczymy je raz po każdej synchronizacji, nie przy każdym kliknięciu.
+        $catalogKey = $this->catalogCacheKey();
+        $paths = \Illuminate\Support\Facades\Cache::remember('dropxl:product_paths:'.$catalogKey, 21600, function (): array {
+            // Podkategorie do filtra: wszystkie ścieżki pobranych produktów i ich przodkowie.
+            $paths = [];
+            foreach (DropxlProduct::query()->toBase()->selectRaw('category_path, count(*) as n')->groupBy('category_path')->get() as $row) {
+                $acc = [];
+                foreach (explode(' > ', (string) $row->category_path) as $seg) {
+                    $acc[] = $seg;
+                    $k = implode(' > ', $acc);
+                    $paths[$k] = ($paths[$k] ?? 0) + (int) $row->n;
+                }
             }
-        }
-        ksort($paths);
+            ksort($paths);
+
+            return $paths;
+        });
 
         return view('dropxl.products', [
             'products' => $products,
@@ -590,14 +612,15 @@ class DropXlController extends Controller
             'pickedTotal' => DropxlPick::count(),
             'settings' => DropxlSetting::current(),
             'gpsr' => app(\App\Services\DropXl\DropXlGpsr::class),
-            'overrides' => app(DropXlPricing::class)->categoryOverrides(),
-            'rules' => app(DropXlPricing::class)->productRules(),
+            'pricing' => $pricing = app(DropXlPricing::class), // jedna instancja: reguły cen wczytane raz, nie dla każdego produktu
+            'overrides' => $pricing->categoryOverrides(),
+            'rules' => $pricing->productRules(),
             // Kontrola: ile zapisanych produktów nadal zawiera nazwę hurtowni (powinno być 0).
-            'brandLeaks' => DropxlProduct::where(function ($q): void {
+            'brandLeaks' => \Illuminate\Support\Facades\Cache::remember('dropxl:brand_leaks:'.$catalogKey, 21600, fn (): int => DropxlProduct::where(function ($q): void {
                 foreach (['title', 'description_html', 'properties_html', 'brand', 'color', 'size'] as $col) {
                     $q->orWhere($col, 'like', '%vida%xl%')->orWhere($col, 'like', '%vdxl%');
                 }
-            })->count(),
+            })->count()),
         ]);
     }
 

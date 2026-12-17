@@ -1,6 +1,7 @@
 @extends('layouts.app')
 @section('title', 'Raporty')
 @section('content')
+@include('songmics._tabs')
 <h1>Historia synchronizacji</h1>
 <p class="sub">Wszystkie przebiegi automatu i importów ręcznych</p>
 

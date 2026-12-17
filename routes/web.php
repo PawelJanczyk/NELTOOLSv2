@@ -43,6 +43,8 @@ Route::middleware('admin')->group(function () {
     Route::get('/history', [ProductHistoryController::class, 'index'])->name('history.index');
 
     Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
+    Route::get('/ustawienia', [SettingsController::class, 'general'])->name('settings.general');
+    Route::post('/ustawienia/kanaly', [SettingsController::class, 'saveChannels'])->name('settings.channels');
     Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');
     Route::post('/settings/preview-price', [SettingsController::class, 'previewPrice'])->name('settings.preview');
 

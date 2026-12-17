@@ -2,6 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\SyncRun;
+use App\Services\DropXl\DropXlCatalogService;
+use App\Services\SongmicsQueue;
 use App\Services\SongmicsSyncService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -14,45 +17,52 @@ class SyncController extends Controller
     {
     }
 
-    public function index(): View
+    public function index(SongmicsQueue $queue): View
     {
-        return view('sync.index');
+        $running = $queue->running();
+
+        return view('sync.index', [
+            'pending' => $queue->pending(),
+            'running' => $running,
+            'lastRun' => SyncRun::latest('id')->first(),
+        ]);
     }
 
-    /** Uruchom teraz — pobranie z URL. */
-    public function runNow(): RedirectResponse
+    /**
+     * Uruchom teraz — tylko zlecenie. Synchronizację wykonuje serwer w tle (w ciągu minuty),
+     * bo pełny przebieg trwa dłużej niż limit czasu strony.
+     */
+    public function runNow(SongmicsQueue $queue, DropXlCatalogService $launcher): RedirectResponse
     {
-        try {
-            $run = $this->service->syncFromUrl();
-
-            return redirect()->route('reports.show', $run)
-                ->with('status', $run->dry_run
-                    ? 'Synchronizacja (DRY-RUN) zakończona — sprawdź raport.'
-                    : 'Synchronizacja zakończona.');
-        } catch (Throwable $e) {
-            return back()->withErrors(['sync' => 'Błąd synchronizacji: '.$e->getMessage()]);
+        if ($queue->running() !== null) {
+            return redirect()->route('sync.index')->with('status', 'Synchronizacja Songmics już trwa — postęp widać poniżej.');
         }
+        $queue->request();
+        $launcher->launchInBackground('songmics:sync --zlecone', 'songmics-sync.log');
+
+        return redirect()->route('sync.index')->with('status', 'Synchronizacja zlecona — ruszy na serwerze w ciągu minuty. Możesz zamknąć stronę, raport pojawi się w zakładce „Raporty”.');
     }
 
-    /** Ręczny upload pliku CSV. */
-    public function upload(Request $request): RedirectResponse
+    /** Ręczny upload pliku CSV — plik zapisujemy, a synchronizację wykonuje serwer w tle. */
+    public function upload(Request $request, SongmicsQueue $queue, DropXlCatalogService $launcher): RedirectResponse
     {
         $request->validate([
             'csv' => ['required', 'file', 'mimes:csv,txt', 'max:51200'], // 50 MB
         ]);
-
-        try {
-            $path = $request->file('csv')->getRealPath();
-            $name = $request->file('csv')->getClientOriginalName();
-            $run = $this->service->syncFromFile($path, $name);
-
-            return redirect()->route('reports.show', $run)
-                ->with('status', $run->dry_run
-                    ? 'Import (DRY-RUN) zakończony — sprawdź raport.'
-                    : 'Import zakończony.');
-        } catch (Throwable $e) {
-            return back()->withErrors(['csv' => 'Błąd importu: '.$e->getMessage()]);
+        if ($queue->running() !== null) {
+            return back()->withErrors(['csv' => 'Synchronizacja Songmics właśnie trwa — wgraj plik, gdy się skończy.']);
         }
+
+        $dir = storage_path('app/songmics-upload');
+        if (! is_dir($dir)) {
+            mkdir($dir, 0775, true);
+        }
+        $name = $request->file('csv')->getClientOriginalName();
+        $file = $request->file('csv')->move($dir, now()->format('Ymd-His').'-'.bin2hex(random_bytes(4)).'.csv');
+        $queue->request(['file' => $file->getPathname(), 'name' => $name]);
+        $launcher->launchInBackground('songmics:sync --zlecone', 'songmics-sync.log');
+
+        return redirect()->route('sync.index')->with('status', 'Plik „'.$name.'” przyjęty — synchronizacja ruszy na serwerze w ciągu minuty.');
     }
 
     /** Test pobrania pliku bez synchronizacji. */

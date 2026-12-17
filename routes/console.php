@@ -29,6 +29,14 @@ Schedule::command('songmics:sync')
         return $now === $s->schedule_time_1 || ($s->schedule_time_2 && $now === $s->schedule_time_2);
     });
 
+// Songmics: „Uruchom teraz” / wgrany plik z panelu — wykonuje serwer (żądanie przeglądarki ma limit czasu).
+Schedule::command('songmics:sync --zlecone')
+    ->everyMinute()
+    ->name('songmics-sync-zlecone')
+    ->withoutOverlapping(180)
+    ->runInBackground()
+    ->when(fn (): bool => \Illuminate\Support\Facades\Cache::has(\App\Services\SongmicsQueue::REQUEST_KEY));
+
 // DropXL: codzienne odświeżenie katalogu (tylko lokalna baza, bez zmian w Shopify).
 Schedule::command('dropxl:catalog')
     ->dailyAt((string) config('neltools.dropxl.catalog_time', '04:30'))

@@ -333,7 +333,7 @@ class DropXlImportService
             }
         }
 
-        return $out;
+        return $this->pricing->withDetails($out);
     }
 
     /**

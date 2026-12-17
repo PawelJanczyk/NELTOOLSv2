@@ -98,17 +98,12 @@
         <div class="wrap">
             <div class="brand">NEL<span>TOOLS</span></div>
             <nav class="main">
-                <a href="{{ route('dashboard') }}" class="{{ request()->routeIs('dashboard') ? 'active' : '' }}">Dashboard</a>
-                <a href="{{ route('sync.index') }}" class="{{ request()->routeIs('sync.*') ? 'active' : '' }}">Synchronizacja</a>
+                @php($inSongmics = request()->routeIs('dashboard', 'sync.*', 'reports.*', 'prices.*', 'history.*', 'settings.edit', 'settings.update', 'settings.preview'))
+                <a href="{{ route('dashboard') }}" class="{{ $inSongmics ? 'active' : '' }}">Songmics / Vasagle</a>
                 <a href="{{ route('dropxl.index') }}" class="{{ request()->routeIs('dropxl.*') ? 'active' : '' }}">DropXL</a>
-                <a href="{{ route('trends.index') }}" class="{{ request()->routeIs('trends.*') ? 'active' : '' }}">Trendy</a>
+                <a href="{{ route('trends.index') }}" class="{{ request()->routeIs('trends.*', 'google.*') ? 'active' : '' }}">Trendy</a>
                 <a href="{{ route('social.index') }}" class="{{ request()->routeIs('social.*') ? 'active' : '' }}">Social</a>
-                <a href="{{ route('reports.index') }}" class="{{ request()->routeIs('reports.*') ? 'active' : '' }}">Raporty</a>
-                <a href="{{ route('prices.index') }}" class="{{ request()->routeIs('prices.*') ? 'active' : '' }}">
-                    <span>Zmiany cen</span>
-                </a>
-                <a href="{{ route('history.index') }}" class="{{ request()->routeIs('history.*') ? 'active' : '' }}">Historia produktu</a>
-                <a href="{{ route('settings.edit') }}" class="{{ request()->routeIs('settings.*') ? 'active' : '' }}">Ustawienia</a>
+                <a href="{{ route('settings.general') }}" class="{{ request()->routeIs('settings.general', 'settings.channels') ? 'active' : '' }}">Ustawienia</a>
             </nav>
             <form method="POST" action="{{ route('logout') }}">
                 @csrf
@@ -128,6 +123,9 @@
             </div>
         @endif
         @yield('content')
+        @if(defined('LARAVEL_START'))
+            <p class="muted" style="font-size:12px;margin-top:28px;text-align:right">Strona przygotowana w {{ number_format(microtime(true) - LARAVEL_START, 1, ',', ' ') }} s</p>
+        @endif
     </div>
 </main>
 <div id="busy-bar" hidden><span class="spin"></span><span id="busy-text">Pracuję… proszę czekać</span></div>
@@ -139,6 +137,10 @@
         display:inline-block; animation:busy-spin .8s linear infinite; vertical-align:-3px; }
     @keyframes busy-spin { to { transform:rotate(360deg); } }
     button.is-busy { opacity:.75; cursor:progress; }
+    a.is-loading { opacity:.7; cursor:progress; }
+    #busy-bar::after { content:""; position:absolute; left:0; bottom:0; height:3px; width:30%; background:rgba(255,255,255,.85);
+        animation:busy-slide 1.2s ease-in-out infinite; }
+    @keyframes busy-slide { 0% { left:-30%; } 100% { left:100%; } }
 </style>
 <script>
 (function () {
@@ -163,9 +165,26 @@
     // Formularze wysyłane z JS (np. onchange="this.form.submit()") nie wywołują zdarzenia submit.
     const orig = HTMLFormElement.prototype.submit;
     HTMLFormElement.prototype.submit = function () { busy(this, null); return orig.call(this); };
+    // Przejście do innej zakładki / strony: od razu widać, że coś się dzieje.
+    document.addEventListener('click', function (e) {
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const a = e.target.closest && e.target.closest('a[href]');
+        if (!a || a.target === '_blank' || a.hasAttribute('download') || a.dataset.noBusy !== undefined) return;
+        const url = new URL(a.href, location.href);
+        if (url.origin !== location.origin) return;
+        if (url.pathname === location.pathname && url.search === location.search && url.hash) return; // kotwica na tej samej stronie
+        const bar = document.getElementById('busy-bar');
+        const label = (a.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+        document.getElementById('busy-text').textContent = label ? 'Otwieram „' + label + '”…' : 'Ładuję stronę…';
+        bar.hidden = false;
+        a.classList.add('is-loading');
+        // Gdyby strona się nie zmieniła (np. pobieranie pliku) — po 20 s chowamy pasek.
+        setTimeout(function () { bar.hidden = true; a.classList.remove('is-loading'); }, 20000);
+    });
     // Powrót przyciskiem „wstecz” — zdejmij pasek.
     window.addEventListener('pageshow', function () {
         document.getElementById('busy-bar').hidden = true;
+        document.querySelectorAll('a.is-loading').forEach((a) => a.classList.remove('is-loading'));
         document.querySelectorAll('button.is-busy').forEach((b) => { b.disabled = false; b.classList.remove('is-busy'); if (b.dataset.label) b.innerHTML = b.dataset.label; });
     });
 })();
