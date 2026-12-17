@@ -405,7 +405,7 @@ class SongmicsSyncService
             'shopify_product_id' => $variant['product_id'] ?? null,
             'shopify_variant_id' => $variant['variant_id'] ?? null,
             'shopify_inventory_item_id' => $variant['inventory_item_id'] ?? null,
-            'action' => $action,
+            'action' => mb_substr($action, 0, 80),
             'executed' => $executed,
             'error_message' => $error,
             'image_urls' => $item['images'] ?? [],
@@ -613,17 +613,17 @@ class SongmicsSyncService
             return null;
         }
         if (($variant['has_image'] ?? null) === false) {
-            return 'activate_skipped_no_image';
+            return 'skip_noimg';
         }
 
         $barcode = $variant['barcode'] ?? null;
         if ($barcode !== null && $barcode !== '') {
             if (isset($this->activatedBarcodes[$barcode])) {
-                return 'activate_skipped_duplicate';
+                return 'skip_dup';
             }
             foreach ($this->barcodeIndex[$barcode] ?? [] as $otherId => $otherStatus) {
                 if ($otherId !== $productId && $otherStatus === 'ACTIVE') {
-                    return 'activate_skipped_duplicate';
+                    return 'skip_dup';
                 }
             }
             $this->activatedBarcodes[$barcode] = true;

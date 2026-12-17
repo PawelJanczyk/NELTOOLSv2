@@ -176,7 +176,7 @@ class AutoActivateDraftsTest extends TestCase
         ]), 't.csv');
 
         $this->assertSame([], $this->activatedIds());
-        $this->assertStringContainsString('activate_skipped_duplicate', SyncProduct::where('sku', 'NEW')->value('action'));
+        $this->assertStringContainsString('skip_dup', SyncProduct::where('sku', 'NEW')->value('action'));
     }
 
     public function test_two_drafts_with_same_ean_only_one_activated(): void
@@ -227,5 +227,22 @@ class AutoActivateDraftsTest extends TestCase
 
         $this->assertSame([], $this->activatedIds());
         $this->assertStringContainsString('activate', SyncProduct::where('sku', 'A1')->value('action'));
+    }
+
+    public function test_action_labels_fit_mysql_column(): void
+    {
+        // 17.12.2026: zbyt długa nazwa akcji przerwała synchronizację na MySQL (SQLite tego nie sprawdza).
+        $this->fakeShopify([
+            ['sku' => 'OLD', 'ean' => '1000000000009', 'status' => 'ACTIVE', 'qty' => 5],
+            ['sku' => 'NEW', 'ean' => '1000000000009', 'status' => 'DRAFT', 'qty' => 0],
+        ]);
+
+        app(SongmicsSyncService::class)->syncFromFile($this->csv([
+            ['OLD', '1000000000009', 50], ['NEW', '1000000000009', 50],
+        ]), 't.csv');
+
+        foreach (SyncProduct::pluck('action') as $action) {
+            $this->assertLessThanOrEqual(30, mb_strlen($action), "Akcja za długa: {$action}");
+        }
     }
 }
