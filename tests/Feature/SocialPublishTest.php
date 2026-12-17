@@ -179,4 +179,12 @@ class SocialPublishTest extends TestCase
         $this->assertFalse($s->publish_enabled);
         $this->assertNull($s->meta_token);
     }
+
+    public function test_publish_command_records_last_result(): void
+    {
+        $this->artisan('social:publish')->assertExitCode(0);
+        $last = \Illuminate\Support\Facades\Cache::get(\App\Console\Commands\SocialPublish::LAST_KEY);
+        $this->assertNotNull($last);
+        $this->assertStringContainsString('wyłączona', $last['msg']);
+    }
 }

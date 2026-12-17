@@ -164,10 +164,23 @@ Schedule::command('social:publish')
     ->when(function (): bool {
         try {
             $s = \App\Models\SocialSetting::current();
+            if (! $s->publish_enabled) {
+                return false;
+            }
+            if (! \App\Services\Social\SocialPublisher::canPublish($s)) {
+                \Illuminate\Support\Facades\Cache::forever(\App\Console\Commands\SocialPublish::LAST_KEY, ['at' => now()->timestamp, 'msg' => 'Brak pełnego połączenia z Meta (token/strona/adres obrazków).']);
 
-            return $s->publish_enabled && \App\Services\Social\SocialPublisher::canPublish($s)
-                && app(\App\Services\Social\SocialPublisher::class)->due()->isNotEmpty();
-        } catch (\Throwable) {
+                return false;
+            }
+            $due = app(\App\Services\Social\SocialPublisher::class)->due()->isNotEmpty();
+            if (! $due) {
+                \Illuminate\Support\Facades\Cache::forever(\App\Console\Commands\SocialPublish::LAST_KEY, ['at' => now()->timestamp, 'msg' => 'Brak postów do publikacji w tej chwili.']);
+            }
+
+            return $due;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Cache::forever(\App\Console\Commands\SocialPublish::LAST_KEY, ['at' => now()->timestamp, 'msg' => 'Błąd sprawdzania: '.mb_substr($e->getMessage(), 0, 500)]);
+
             return false;
         }
     });

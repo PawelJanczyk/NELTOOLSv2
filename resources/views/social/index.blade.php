@@ -72,7 +72,12 @@
                 @if($post->error_message)<div class="flash err">{{ $post->error_message }}</div>@endif
                 @if($post->status === 'approved' && ! $post->facebook_post_id && ! $post->instagram_media_id)
                     <div class="muted" style="font-size:13px;margin-bottom:12px">
-                        @if($canPublish && $settings->publish_enabled)
+                        @if($canPublish && $settings->publish_enabled && $post->scheduled_for && $post->scheduled_for->isPast())
+                            <span style="color:#e5a54b">⚠ Godzina minęła, a post jeszcze nie wyszedł.
+                            @if(! $schedulerOk) Harmonogram (cron) na serwerze nie działa — automat nic nie robi. @endif
+                            @if($publishLast) Ostatnie sprawdzenie {{ \Illuminate\Support\Carbon::createFromTimestamp($publishLast['at'])->setTimezone($tz)->format('H:i') }}: {{ $publishLast['msg'] }} @endif
+                            Możesz kliknąć „Opublikuj teraz”.</span>
+                        @elseif($canPublish && $settings->publish_enabled)
                             ✅ Wyjdzie automatycznie o {{ $post->scheduled_for?->setTimezone($tz)->format('H:i') }}. Jeśli się rozmyślisz — „Cofnij zatwierdzenie”.
                         @else
                             ⏸ Zatwierdzony, ale automatyczna publikacja jest wyłączona — sam nie wyjdzie (możesz użyć „Opublikuj teraz”).
@@ -160,6 +165,11 @@
             <label class="toggle field"><input type="checkbox" name="publish_instagram" value="1" @checked($settings->publish_instagram) @disabled(! $settings->ig_user_id)> na Instagramie</label>
             <button class="btn" type="submit">Zapisz</button>
         </form>
+        @if($publishLast)
+            <p class="muted" style="margin-top:8px">Automat publikacji — ostatnie sprawdzenie {{ \Illuminate\Support\Carbon::createFromTimestamp($publishLast['at'])->setTimezone($tz)->format('d.m H:i') }}: {{ $publishLast['msg'] }}</p>
+        @elseif($settings->publish_enabled)
+            <p class="muted" style="margin-top:8px">Automat publikacji jeszcze ani razu się nie uruchomił. {{ $schedulerOk ? '' : 'Harmonogram (cron) na serwerze nie działa.' }}</p>
+        @endif
         <details style="margin-top:14px"><summary>Zmień token albo odłącz</summary>
             <form method="POST" action="{{ route('social.meta.token') }}" style="margin-top:10px">@csrf
                 <div class="field"><label>Nowy token użytkownika systemowego</label><input type="password" name="meta_token" autocomplete="off"></div>
