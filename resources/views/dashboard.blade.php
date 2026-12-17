@@ -1,11 +1,12 @@
 @extends('layouts.app')
-@section('title', 'Dashboard')
+@section('title', 'Songmics / Vasagle')
 @section('content')
 
 @if($writesEnabled ?? false)
 @endif
 
-<h1>Dashboard</h1>
+@include('songmics._tabs')
+<h1>Songmics / Vasagle — przegląd</h1>
 <p class="sub">Przegląd synchronizacji Songmics → Shopify</p>
 
 @php($shopifyWrites = config('neltools.shopify.enable_writes'))
@@ -49,7 +50,7 @@
                 Automat włączony. Następne uruchomienie: <strong>{{ $nextRun ?? '—' }}</strong>
                 (godziny: {{ $settings->schedule_time_1 }}{{ $settings->schedule_time_2 ? ', '.$settings->schedule_time_2 : '' }})
             @else
-                Automat wyłączony. Włączysz go w <a href="{{ route('settings.edit') }}">Ustawieniach</a>.
+                Automat wyłączony. Włączysz go w <a href="{{ route('settings.edit') }}">Ustawieniach Songmics</a>.
             @endif
         </p>
     </div>

@@ -11,7 +11,8 @@ class SongmicsSync extends Command
     protected $signature = 'songmics:sync
         {--url= : Nadpisz URL pliku CSV}
         {--file= : Użyj lokalnego pliku CSV zamiast pobierania z URL}
-        {--test : Tylko test pobrania i parsowania, bez synchronizacji}';
+        {--test : Tylko test pobrania i parsowania, bez synchronizacji}
+        {--zlecone : Wykonaj synchronizację zleconą przyciskiem w panelu (jeśli czeka)}';
 
     protected $description = 'Synchronizacja Songmics CSV → Shopify (dry-run przy SHOPIFY_ENABLE_WRITES=false)';
 
@@ -20,6 +21,31 @@ class SongmicsSync extends Command
         $log = fn (string $msg) => $this->line($msg);
 
         try {
+            if ($this->option('zlecone')) {
+                $queue = app(\App\Services\SongmicsQueue::class);
+                if ($queue->running() !== null) {
+                    $this->line('Synchronizacja już trwa — zlecenie poczeka.');
+
+                    return self::SUCCESS;
+                }
+                $req = $queue->take();
+                if ($req === null) {
+                    return self::SUCCESS;
+                }
+                try {
+                    $run = ($req['file'] ?? null)
+                        ? $service->syncFromFile($req['file'], $req['name'] ?: basename($req['file']), $log)
+                        : $service->syncFromUrl(null, $log);
+                } finally {
+                    if (($req['file'] ?? null) && str_starts_with($req['file'], storage_path('app/songmics-upload'))) {
+                        @unlink($req['file']);
+                    }
+                }
+                $this->info("Raport #{$run->id}");
+
+                return self::SUCCESS;
+            }
+
             if ($this->option('test')) {
                 $result = $service->testDownload($this->option('url'));
                 $this->info('Test pobrania OK');

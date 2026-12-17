@@ -69,7 +69,7 @@
     @csrf
     <div class="dxl-grid">
     @forelse($products as $p)
-        @php($q = $p->b2b_price ? app(\App\Services\DropXl\DropXlPricing::class)->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $settings, $overrides) : null)
+        @php($q = $p->b2b_price ? $pricing->quoteFor($p->sku, $p->category_path, $p->b2b_price, $p->webshop_price, $settings, $overrides) : null)
         @php($rule = $rules[$p->sku] ?? null)
         @php($imp = $importedOnPage[$p->sku] ?? null)
         <label class="dxl-card {{ isset($pickedOnPage[$p->sku]) ? 'on' : '' }}">

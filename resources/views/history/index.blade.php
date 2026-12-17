@@ -1,6 +1,7 @@
 @extends('layouts.app')
 @section('title', 'Historia produktu')
 @section('content')
+@include('songmics._tabs')
 <h1>Historia produktu</h1>
 <p class="sub">Wpisz SKU produktu, aby zobaczyć kiedy został dodany oraz jak zmieniały się jego stany i ceny.</p>
 

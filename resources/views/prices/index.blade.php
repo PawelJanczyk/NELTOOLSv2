@@ -1,6 +1,7 @@
 @extends('layouts.app')
 @section('title', 'Raport zmian cen')
 @section('content')
+@include('songmics._tabs')
 <h1>Raport zmian cen</h1>
 <p class="sub">Największe zmiany cen z ostatnich synchronizacji — informacyjnie. Ceny wchodzą do sklepu automatycznie.</p>
 

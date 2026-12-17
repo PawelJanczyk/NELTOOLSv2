@@ -1,13 +1,14 @@
 @extends('layouts.app')
 @section('title', 'Raport #'.$run->id)
 @section('content')
+@include('songmics._tabs')
 
 <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
     <div>
         <h1>Raport #{{ $run->id }} @if($run->dry_run)<span class="badge no_stock" style="font-size:14px;vertical-align:middle">dry-run</span>@else<span class="badge invalid" style="font-size:14px;vertical-align:middle">live</span>@endif</h1>
         <p class="sub">{{ $run->created_at->format('Y-m-d H:i') }} · {{ $run->source_type === 'url' ? 'automat / URL' : 'upload ręczny' }} · {{ $run->source_reference }}</p>
     </div>
-    <a href="{{ route('reports.export', $run) }}" class="btn secondary">⬇ Eksport CSV</a>
+    <a href="{{ route('reports.export', $run) }}" class="btn secondary" data-no-busy>⬇ Eksport CSV</a>
 </div>
 
 @if($run->status === 'failed')
