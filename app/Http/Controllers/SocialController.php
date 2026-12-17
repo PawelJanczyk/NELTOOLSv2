@@ -79,6 +79,16 @@ class SocialController extends Controller
         return redirect()->to(route('social.index').'#post-'.$post->id)->with('status', 'Zatwierdzono post na '.$post->scheduled_for?->setTimezone(SocialPostService::TZ)->format('H:i').'.');
     }
 
+    public function unapprove(SocialPost $post): RedirectResponse
+    {
+        if ($post->status !== 'approved' || $post->facebook_post_id || $post->instagram_media_id) {
+            return back()->withErrors(['post' => 'Tego posta nie można już cofnąć (został opublikowany albo nie jest zatwierdzony).']);
+        }
+        $post->update(['status' => 'pending', 'approved_at' => null]);
+
+        return redirect()->to(route('social.index').'#post-'.$post->id)->with('status', 'Cofnięto zatwierdzenie — post nie wyjdzie, dopóki go znów nie zatwierdzisz.');
+    }
+
     public function skip(SocialPost $post): RedirectResponse
     {
         if (! $this->editable($post)) {

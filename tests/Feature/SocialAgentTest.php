@@ -283,4 +283,21 @@ class SocialAgentTest extends TestCase
         $this->admin()->post(route('social.reframe', $after[1]))->assertRedirect();
         $this->assertNotSame($before, $after[1]->fresh()->frame);
     }
+
+    public function test_unapprove_returns_post_to_queue(): void
+    {
+        $post = SocialPost::create([
+            'post_date' => '2026-12-17', 'scheduled_for' => now()->addHours(3), 'status' => 'approved', 'approved_at' => now(),
+            'shopify_product_id' => 'gid://shopify/Product/1', 'handle' => 'p-1', 'title' => 'Fotel', 'price' => 100,
+            'image_token' => str_repeat('a', 40), 'caption' => 'x',
+        ]);
+        $this->admin()->get(route('social.index'))->assertOk()->assertSee('Cofnij zatwierdzenie');
+        $this->admin()->post(route('social.unapprove', $post))->assertRedirect();
+        $this->assertSame('pending', $post->fresh()->status);
+        $this->assertNull($post->fresh()->approved_at);
+
+        $post->update(['status' => 'published', 'facebook_post_id' => 'fb1']);
+        $this->admin()->post(route('social.unapprove', $post));
+        $this->assertSame('published', $post->fresh()->status);
+    }
 }

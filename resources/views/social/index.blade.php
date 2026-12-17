@@ -70,6 +70,15 @@
                 <div style="margin-bottom:6px"><a href="{{ $post->productUrl('panel', $settings) }}" target="_blank">{{ $post->title }}</a></div>
                 <div class="muted" style="font-size:13px;margin-bottom:12px">Dlaczego ten produkt: {{ $post->reason }}</div>
                 @if($post->error_message)<div class="flash err">{{ $post->error_message }}</div>@endif
+                @if($post->status === 'approved' && ! $post->facebook_post_id && ! $post->instagram_media_id)
+                    <div class="muted" style="font-size:13px;margin-bottom:12px">
+                        @if($canPublish && $settings->publish_enabled)
+                            ✅ Wyjdzie automatycznie o {{ $post->scheduled_for?->setTimezone($tz)->format('H:i') }}. Jeśli się rozmyślisz — „Cofnij zatwierdzenie”.
+                        @else
+                            ⏸ Zatwierdzony, ale automatyczna publikacja jest wyłączona — sam nie wyjdzie (możesz użyć „Opublikuj teraz”).
+                        @endif
+                    </div>
+                @endif
 
                 @if(in_array($post->status, ['pending', 'approved', 'failed'], true) && ! $post->facebook_post_id && ! $post->instagram_media_id)
                     <form method="POST" action="{{ route('social.update', $post) }}">@csrf
@@ -84,6 +93,8 @@
                     <div class="row-actions" style="margin-top:12px">
                         @if($post->status !== 'approved')
                             <form method="POST" action="{{ route('social.approve', $post) }}">@csrf<button class="btn" type="submit">Zatwierdź</button></form>
+                        @else
+                            <form method="POST" action="{{ route('social.unapprove', $post) }}">@csrf<button class="btn secondary" type="submit">Cofnij zatwierdzenie</button></form>
                         @endif
                         @if($canPublish)
                             <form method="POST" action="{{ route('social.publish', $post) }}" onsubmit="return confirm('Opublikować ten post teraz na Facebooku i Instagramie?')">@csrf
