@@ -139,6 +139,12 @@ class TrendReportService
 
     public function mail(TrendReport $report, string $to): bool
     {
+        if (! self::mailConfigured()) {
+            // Bez prawdziwej wysyłki Laravel tylko zapisuje mail do logu — nie udajemy, że wyszedł.
+            $report->update(['emailed_at' => null]);
+
+            return false;
+        }
         try {
             Mail::to($to)->send(new TrendReportMail($report->load('topics')));
             $report->update(['emailed_at' => now(), 'email_error' => null]);
@@ -154,6 +160,6 @@ class TrendReportService
     /** Czy serwer ma skonfigurowaną prawdziwą wysyłkę (a nie tylko zapis do logu). */
     public static function mailConfigured(): bool
     {
-        return ! in_array((string) config('mail.default'), ['log', 'array', ''], true);
+        return \App\Services\Mail\PanelMailer::configured();
     }
 }
