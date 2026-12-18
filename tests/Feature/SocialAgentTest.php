@@ -287,7 +287,7 @@ class SocialAgentTest extends TestCase
     public function test_unapprove_returns_post_to_queue(): void
     {
         $post = SocialPost::create([
-            'post_date' => '2026-12-17', 'scheduled_for' => now()->addHours(3), 'status' => 'approved', 'approved_at' => now(),
+            'post_date' => now()->setTimezone('Europe/Warsaw')->toDateString(), 'scheduled_for' => now()->addHours(3), 'status' => 'approved', 'approved_at' => now(),
             'shopify_product_id' => 'gid://shopify/Product/1', 'handle' => 'p-1', 'title' => 'Fotel', 'price' => 100,
             'image_token' => str_repeat('a', 40), 'caption' => 'x',
         ]);

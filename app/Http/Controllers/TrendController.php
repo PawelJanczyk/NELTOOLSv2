@@ -107,7 +107,7 @@ class TrendController extends Controller
             return back()->withErrors(['mail' => 'Brak adresu e-mail albo jeszcze żadnego gotowego raportu.']);
         }
         if (! TrendReportService::mailConfigured()) {
-            return back()->withErrors(['mail' => 'Serwer nie ma skonfigurowanej wysyłki e-maili (MAIL_MAILER = '.config('mail.default').'). Raport jest dostępny tylko w panelu.']);
+            return back()->withErrors(['mail' => 'Wysyłka poczty nie jest ustawiona — wpisz dane skrzynki w Ustawienia → Poczta.']);
         }
 
         return $service->mail($report, $s->email)

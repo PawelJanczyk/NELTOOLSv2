@@ -2,7 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\TestMail;
+use App\Models\MailSetting;
+use App\Services\Mail\PanelMailer;
 use App\Services\PriceCalculator;
+use Illuminate\Support\Facades\Mail;
+use Throwable;
 use App\Models\SyncSetting;
 use App\Services\ShopifyClient;
 use Illuminate\Http\RedirectResponse;
@@ -30,7 +35,72 @@ class SettingsController extends Controller
             'settings' => SyncSetting::current(),
             'shopifyConfigured' => $shopify->isConfigured(),
             'writesEnabled' => $shopify->writesEnabled(),
+            'mail' => MailSetting::current(),
+            'mailConfigured' => PanelMailer::configured(),
+            'mailFromEnv' => PanelMailer::configured() && ! MailSetting::current()->isComplete(),
         ]);
+    }
+
+    public function saveMail(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'host' => ['nullable', 'string', 'max:190'],
+            'security' => ['required', 'in:ssl,tls'],
+            'port' => ['nullable', 'integer', 'min:1', 'max:65535'],
+            'username' => ['nullable', 'string', 'max:190'],
+            'password' => ['nullable', 'string', 'max:500'],
+            'from_address' => ['nullable', 'email', 'max:190'],
+            'from_name' => ['nullable', 'string', 'max:100'],
+            'notify_email' => ['required', 'email', 'max:190'],
+            'dropxl_import_mail' => ['nullable', 'boolean'],
+        ]);
+        $m = MailSetting::current();
+        $update = [
+            'host' => trim((string) ($data['host'] ?? '')) ?: null,
+            'security' => $data['security'],
+            'port' => $this->mailPort($data['security'], $data['port'] ?? null),
+            'username' => trim((string) ($data['username'] ?? '')) ?: null,
+            'from_address' => $data['from_address'] ?? null,
+            'from_name' => ($data['from_name'] ?? '') ?: 'NELHOME panel',
+            'notify_email' => $data['notify_email'],
+            'dropxl_import_mail' => $request->boolean('dropxl_import_mail'),
+        ];
+        if (($data['password'] ?? '') !== '') {
+            $update['password'] = $data['password']; // puste pole = zostaw zapisane hasło
+        }
+        if ($request->boolean('clear_password')) {
+            $update['password'] = null;
+        }
+        $m->update($update);
+
+        return redirect()->route('settings.general')->with('status', 'Zapisano ustawienia poczty. Kliknij „Wyślij testowy e-mail”, żeby sprawdzić, czy działa.');
+    }
+
+    /** Port pasujący do szyfrowania (465 przy SSL, 587 przy TLS), chyba że wpisano inny, nietypowy. */
+    private function mailPort(string $security, ?int $port): int
+    {
+        $default = $security === 'ssl' ? 465 : 587;
+
+        return (! $port || in_array($port, [465, 587], true)) ? $default : $port;
+    }
+
+    public function testMail(): RedirectResponse
+    {
+        $m = MailSetting::current();
+        PanelMailer::apply();
+        if (! PanelMailer::configured()) {
+            return redirect()->route('settings.general')->withErrors(['mail' => 'Najpierw wpisz serwer, login i hasło skrzynki i kliknij „Zapisz pocztę”.']);
+        }
+        try {
+            Mail::to($m->notify_email)->send(new TestMail);
+            $m->update(['last_test_at' => now(), 'last_test_error' => null]);
+
+            return redirect()->route('settings.general')->with('status', 'Wysłano testowy e-mail na '.$m->notify_email.'. Sprawdź skrzynkę (także SPAM).');
+        } catch (Throwable $e) {
+            $m->update(['last_test_at' => now(), 'last_test_error' => mb_substr($e->getMessage(), 0, 500)]);
+
+            return redirect()->route('settings.general')->withErrors(['mail' => 'E-mail nie wyszedł: '.mb_substr($e->getMessage(), 0, 300)]);
+        }
     }
 
     public function saveChannels(Request $request): RedirectResponse

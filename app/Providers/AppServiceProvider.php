@@ -19,6 +19,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        // Poczta ustawiona w panelu (Ustawienia → Poczta) ma pierwszeństwo przed .env.
+        \App\Services\Mail\PanelMailer::apply();
     }
 }

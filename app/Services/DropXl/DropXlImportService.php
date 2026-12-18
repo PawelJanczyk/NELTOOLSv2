@@ -630,9 +630,28 @@ class DropXlImportService
         try {
             $summary = array_intersect_key($st, array_flip(['limit', 'done', 'created', 'skipped', 'failed', 'batch', 'active']));
 
-            return \App\Models\DropxlReport::record($st['kind'] ?? 'import', $st['state'], $st['started'] ?? null, $summary, $this->reportItems)->id;
+            $report = \App\Models\DropxlReport::record($st['kind'] ?? 'import', $st['state'], $st['started'] ?? null, $summary, $this->reportItems);
+            if ($report->kind === 'import') {
+                $this->mailReport($report);
+            }
+
+            return $report->id;
         } catch (Throwable) {
             return null; // raport nie może zepsuć importu
+        }
+    }
+
+    /** Mail z raportem po imporcie (Ustawienia → Poczta). Błąd wysyłki nie może zepsuć importu. */
+    private function mailReport(\App\Models\DropxlReport $report): void
+    {
+        try {
+            $m = \App\Models\MailSetting::find(1);
+            if (! $m || ! $m->dropxl_import_mail || ! $m->notify_email || ! \App\Services\Mail\PanelMailer::configured()) {
+                return;
+            }
+            \Illuminate\Support\Facades\Mail::to($m->notify_email)->send(new \App\Mail\DropxlReportMail($report));
+        } catch (Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('DropXL: mail z raportem nie wyszedł: '.$e->getMessage());
         }
     }
 

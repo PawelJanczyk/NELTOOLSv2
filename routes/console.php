@@ -155,6 +155,23 @@ Schedule::command('social:prepare --queued')
         }
     });
 
+// Agent postów FB/IG: e-mail, gdy godzina posta się zbliża, a nadal nie jest zatwierdzony.
+Schedule::command('social:remind')
+    ->everyMinute()
+    ->name('social-remind')
+    ->withoutOverlapping(10)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            $s = \App\Models\SocialSetting::current();
+
+            return \App\Services\Social\SocialReminder::active($s)
+                && app(\App\Services\Social\SocialReminder::class)->dueSoon($s)->isNotEmpty();
+        } catch (\Throwable) {
+            return false;
+        }
+    });
+
 // Agent postów FB/IG: publikacja zatwierdzonych postów o ich godzinie (gdy włączona w panelu).
 Schedule::command('social:publish')
     ->everyMinute()
