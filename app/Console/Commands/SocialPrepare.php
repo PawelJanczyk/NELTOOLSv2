@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\SocialSetting;
 use App\Services\Social\SocialPostService;
+use App\Services\Social\SocialReminder;
 use Illuminate\Console\Command;
 
 class SocialPrepare extends Command
@@ -12,7 +13,7 @@ class SocialPrepare extends Command
 
     protected $description = 'Agent postów: przygotuj posty na dziś (produkt + treść + grafika). Bez publikacji.';
 
-    public function handle(SocialPostService $service): int
+    public function handle(SocialPostService $service, SocialReminder $reminder): int
     {
         @set_time_limit(0);
         $s = SocialSetting::current();
@@ -28,6 +29,9 @@ class SocialPrepare extends Command
         $this->info("Przygotowano postów: {$res['created']}.");
         foreach ($res['errors'] as $e) {
             $this->warn($e);
+        }
+        if (! $manual) {
+            $this->line('Przypomnienie e-mail: '.$reminder->morning().' post(ów).');
         }
 
         return $res['errors'] === [] ? self::SUCCESS : self::FAILURE;

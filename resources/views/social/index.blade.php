@@ -210,6 +210,13 @@
                 <label class="toggle field"><input type="checkbox" name="enabled" value="1" @checked($settings->enabled)> Agent włączony (codziennie przygotowuje posty)</label>
                 <label class="toggle field"><input type="checkbox" name="require_approval" value="1" @checked($settings->require_approval)>
                     Posty czekają na moje „Zatwierdź” (wyłącz po ok. 2 tygodniach, gdy styl postów Ci odpowiada)</label>
+                <label class="toggle field"><input type="checkbox" name="reminder_mail" value="1" @checked($settings->reminder_mail)>
+                    Przypominaj e-mailem o postach do zatwierdzenia (rano lista na dziś + przed godziną posta)</label>
+                <div class="field"><label>Przypomnienie przed godziną posta (minuty)</label>
+                    <input type="number" name="reminder_minutes" min="5" max="600" value="{{ old('reminder_minutes', $settings->reminder_minutes ?? 60) }}"></div>
+                <p class="muted" style="font-size:13px;margin:-4px 0 12px">
+                    @if($reminderTo) Przypomnienia idą na <strong>{{ $reminderTo }}</strong> (zmienisz w <a href="{{ route('settings.general') }}#poczta">Ustawienia → Poczta</a>).
+                    @else ⚠ Przypomnienia nie wyjdą: ustaw wysyłkę i adres w <a href="{{ route('settings.general') }}#poczta">Ustawienia → Poczta</a>. @endif</p>
                 <div class="field"><label>Godziny publikacji (czas polski, po przecinku)</label>
                     <input type="text" name="post_times" value="{{ old('post_times', $settings->post_times) }}"></div>
                 <div class="field"><label>Godzina przygotowania postów na dany dzień</label>

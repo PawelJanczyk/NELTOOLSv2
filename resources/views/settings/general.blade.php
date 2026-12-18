@@ -49,7 +49,7 @@
             <div class="field"><label>Raporty wysyłaj na adres</label><input type="email" name="notify_email" value="{{ old('notify_email', $mail->notify_email) }}" required></div>
         </div>
         <label style="display:block;margin:6px 0 12px"><input type="checkbox" name="dropxl_import_mail" value="1" @checked($mail->dropxl_import_mail)> Wysyłaj raport po każdym zakończonym imporcie DropXL</label>
-        <p class="muted" style="font-size:13px;margin:0 0 12px">Raport trendów idzie na adres ustawiony w Trendy → Ustawienia agenta.</p>
+        <p class="muted" style="font-size:13px;margin:0 0 12px">Raport trendów idzie na adres ustawiony w Trendy → Ustawienia agenta. Na adres powyżej idą też przypomnienia o postach do zatwierdzenia (Social → Ustawienia agenta).</p>
         <button type="submit" class="btn">Zapisz pocztę</button>
     </form>
     <form method="POST" action="{{ route('settings.mailtest') }}" style="margin-top:10px">@csrf

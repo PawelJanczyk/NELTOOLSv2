@@ -13,6 +13,7 @@ class SocialPost extends Model
         'post_date' => 'date',
         'scheduled_for' => 'datetime',
         'approved_at' => 'datetime',
+        'reminded_at' => 'datetime',
         'published_at' => 'datetime',
         'price' => 'float',
         'compare_at_price' => 'float',

@@ -40,6 +40,7 @@ class SocialController extends Controller
             'tz' => SocialPostService::TZ,
             'pages' => session('meta_pages', []),
             'canPublish' => SocialPublisher::canPublish($s),
+            'reminderTo' => \App\Services\Social\SocialReminder::recipient(),
             'publishLast' => Cache::get(\App\Console\Commands\SocialPublish::LAST_KEY),
         ]);
     }
@@ -152,11 +153,14 @@ class SocialController extends Controller
             'free_shipping_from' => ['required', 'integer', 'min:0', 'max:100000'],
             'store_url' => ['required', 'url', 'max:191'],
             'hashtags' => ['nullable', 'string', 'max:500'],
+            'reminder_minutes' => ['nullable', 'integer', 'min:5', 'max:600'],
         ]);
         $s = SocialSetting::current();
         $s->fill($data + ['hashtags' => '']);
         $s->enabled = $request->boolean('enabled');
         $s->require_approval = $request->boolean('require_approval');
+        $s->reminder_mail = $request->boolean('reminder_mail');
+        $s->reminder_minutes = (int) ($data['reminder_minutes'] ?? 60) ?: 60;
         $times = $s->times();
         if ($times === [] || count($times) > 6) {
             return back()->withErrors(['post_times' => 'Podaj od 1 do 6 godzin w formacie GG:MM, np. 09:00, 13:00, 19:00.'])->withInput();

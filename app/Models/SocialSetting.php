@@ -11,6 +11,8 @@ class SocialSetting extends Model
     protected $casts = [
         'enabled' => 'boolean',
         'require_approval' => 'boolean',
+        'reminder_mail' => 'boolean',
+        'reminder_minutes' => 'integer',
         'prepare_requested_at' => 'datetime',
         'last_prepared_at' => 'datetime',
         'meta_token' => 'encrypted',
