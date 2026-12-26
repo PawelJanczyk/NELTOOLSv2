@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\AllegroOffer;
 use App\Models\AllegroOrder;
 use App\Models\AllegroSetting;
+use App\Models\SyncProduct;
+use App\Models\SyncRun;
 use App\Services\Allegro\AllegroRunner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -241,6 +243,22 @@ class AllegroTest extends TestCase
         $this->assertSame('error', $o->refresh()->status);
         $this->assertStringContainsString('Za mały stan', $o->message);
         $this->assertSame([], $this->sent('POST'));
+    }
+
+    public function test_missing_barcode_is_taken_from_songmics_feed(): void
+    {
+        $this->variant['barcode'] = null;
+        $run = SyncRun::create(['source_type' => 'url']);
+        SyncProduct::create(['sync_run_id' => $run->id, 'sku' => 'LBS15BX', 'ean' => '0194343284309', 'comparison_status' => 'existing']);
+        $this->admin()->post(route('allegro.products.add'), ['skus' => 'LBS15BX'])->assertSessionHasNoErrors();
+        $this->assertSame('0194343284309', AllegroOffer::first()->ean);
+
+        // produkt dodany wcześniej bez kodu dostaje go przy szukaniu w katalogu
+        AllegroOffer::first()->update(['ean' => null, 'status' => 'matching']);
+        $this->connect();
+        $this->run_();
+        $o = AllegroOffer::first();
+        $this->assertSame(['0194343284309', 'ready'], [$o->ean, $o->status]);
     }
 
     public function test_sync_sends_only_changes_and_pauses_and_resumes_on_stock(): void
