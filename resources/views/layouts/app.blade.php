@@ -101,6 +101,7 @@
                 @php($inSongmics = request()->routeIs('dashboard', 'sync.*', 'reports.*', 'prices.*', 'history.*', 'settings.edit', 'settings.update', 'settings.preview'))
                 <a href="{{ route('dashboard') }}" class="{{ $inSongmics ? 'active' : '' }}">Songmics / Vasagle</a>
                 <a href="{{ route('dropxl.index') }}" class="{{ request()->routeIs('dropxl.*') ? 'active' : '' }}">DropXL</a>
+                <a href="{{ route('allegro.index') }}" class="{{ request()->routeIs('allegro.*') ? 'active' : '' }}">Allegro</a>
                 <a href="{{ route('trends.index') }}" class="{{ request()->routeIs('trends.*', 'google.*') ? 'active' : '' }}">Trendy</a>
                 <a href="{{ route('social.index') }}" class="{{ request()->routeIs('social.*') ? 'active' : '' }}">Social</a>
                 <a href="{{ route('settings.general') }}" class="{{ request()->routeIs('settings.general', 'settings.channels') ? 'active' : '' }}">Ustawienia</a>

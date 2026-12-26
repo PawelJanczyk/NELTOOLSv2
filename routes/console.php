@@ -201,3 +201,17 @@ Schedule::command('social:publish')
             return false;
         }
     });
+
+// Allegro: zlecenia z panelu od razu, a gdy automat jest włączony — zamówienia, stany i ceny co 15 minut.
+Schedule::command('allegro:sync')
+    ->everyMinute()
+    ->name('allegro-sync')
+    ->withoutOverlapping(60)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            return \App\Services\Allegro\AllegroRunner::hasWork();
+        } catch (\Throwable) {
+            return false;
+        }
+    });

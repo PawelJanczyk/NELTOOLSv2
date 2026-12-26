@@ -38,6 +38,12 @@ return [
         'graph_version' => env('META_GRAPH_VERSION', 'v24.0'),
     ],
 
+    // Allegro: Client ID i Client Secret wpisywane w panelu (zakładka Allegro), nie w .env.
+    'allegro' => [
+        'app_name' => env('ALLEGRO_APP_NAME', 'NELTOOLS'), // taka sama nazwa jak aplikacji na apps.developer.allegro.pl
+        'sandbox' => (bool) env('ALLEGRO_SANDBOX', false),
+    ],
+
     'trends' => [
         'pause_ms' => (int) env('TRENDS_PAUSE_MS', 1500), // przerwa między zapytaniami do Google Trends
     ],
