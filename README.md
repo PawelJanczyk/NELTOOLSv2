@@ -46,6 +46,13 @@ w panelu (zakładka DropXL). Nic nie wysyła do Shopify. Wymaga rozszerzenia PHP
 - Produkty bez zdjęć pomijamy.
 - Product Category = samo ID taksonomii (np. `hg-10-16-1-6-2`), bez prefiksu gid://.
 
+## Allegro
+Zakładka `Allegro`: oferty z wybranych produktów (po SKU), osobna cena (procent albo stała), stany i ceny co 15 min, zamówienia do Shopify.
+- Logowanie i klucze w panelu. `ALLEGRO_SANDBOX=true` w `.env` przełącza na środowisko próbne Allegro.
+- Zamówienia mają w Shopify tag i źródło `allegro`. Raporty reklam powinny je pomijać.
+- Shopify: aplikacja potrzebuje `write_orders` i `read_orders`.
+- Ręcznie: `php artisan allegro:sync --teraz`.
+
 ## Deploy na cyberFolks
 Aplikacja: `/home/joniu/apps/nelhome-tools-v2` (proponowana nowa ścieżka).
 Przy rsync do `public_html/tools` NIE nadpisywać `.htaccess` ani `index.php`:

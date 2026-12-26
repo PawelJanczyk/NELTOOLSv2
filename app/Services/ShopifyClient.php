@@ -736,6 +736,61 @@ class ShopifyClient
         }
     }
 
+    /**
+     * Tworzy zamówienie z innego kanału sprzedaży (np. Allegro). Klient nie dostaje żadnego e-maila,
+     * a stan magazynowy jest pomniejszany.
+     *
+     * @param array<string, mixed> $order  OrderCreateOrderInput
+     * @return array{id: string, name: string}
+     *
+     * @throws ShopifyUserErrors gdy Shopify odrzuciło dane (zamówienie nie powstało)
+     */
+    public function createOrder(array $order): array
+    {
+        $this->guardWrites();
+
+        $data = $this->graphql(<<<'GQL'
+        mutation($order: OrderCreateOrderInput!, $options: OrderCreateOptionsInput) {
+          orderCreate(order: $order, options: $options) {
+            order { id name }
+            userErrors { field message }
+          }
+        }
+        GQL, ['order' => $order, 'options' => [
+            'inventoryBehaviour' => 'DECREMENT_IGNORING_POLICY', 'sendReceipt' => false, 'sendFulfillmentReceipt' => false,
+        ]]);
+
+        $errors = $data['orderCreate']['userErrors'] ?? [];
+        if ($errors !== []) {
+            throw new ShopifyUserErrors('Shopify userErrors: '.json_encode($errors, JSON_UNESCAPED_UNICODE));
+        }
+        $created = $data['orderCreate']['order'] ?? null;
+        if ($created === null) {
+            throw new RuntimeException('Shopify nie zwróciło utworzonego zamówienia.');
+        }
+
+        return ['id' => $created['id'], 'name' => $created['name'] ?? ''];
+    }
+
+    /** Czy aplikacja ma dane uprawnienie (np. write_orders). Po dodaniu uprawnienia potrzebny jest nowy token. */
+    public function hasScope(string $scope): bool
+    {
+        $check = function () use ($scope): bool {
+            $data = $this->graphql('query { currentAppInstallation { accessScopes { handle } } }');
+
+            return in_array($scope, array_column($data['currentAppInstallation']['accessScopes'] ?? [], 'handle'), true);
+        };
+        if ($check()) {
+            return true;
+        }
+        if (! $this->tokens->canRefresh()) {
+            return false;
+        }
+        $this->tokens->refresh();
+
+        return $check();
+    }
+
     /** Zmienia status produktu (ACTIVE / DRAFT / ARCHIVED). */
     public function setProductStatus(string $productId, string $status): array
     {

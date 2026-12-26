@@ -1,0 +1,270 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\AllegroOffer;
+use App\Models\AllegroOrder;
+use App\Models\AllegroSetting;
+use App\Services\Allegro\AllegroClient;
+use App\Services\Allegro\AllegroOfferService;
+use App\Services\PriceCalculator;
+use App\Services\ShopifyClient;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\View\View;
+use Throwable;
+
+class AllegroController extends Controller
+{
+    private const OPTIONS_CACHE = 'neltools:allegro_options';
+
+    public const HANDLING = ['PT24H' => '24 godziny', 'P2D' => '2 dni', 'P3D' => '3 dni', 'P4D' => '4 dni', 'P5D' => '5 dni', 'P7D' => '7 dni', 'P10D' => '10 dni', 'P14D' => '14 dni'];
+
+    public const SUPPLIERS = ['songmics' => 'Songmics / Vasagle', 'dropxl' => 'DropXL'];
+
+    public const SAFETY_HINT = 'Przed montażem i użyciem przeczytaj instrukcję i zachowaj ją na przyszłość. Montaż powinna wykonać osoba dorosła. Małe elementy i folie trzymaj z dala od dzieci — ryzyko zadławienia i uduszenia. Meble i wieszaki przymocuj do ściany, jeśli przewiduje to instrukcja — ryzyko przewrócenia. Nie przekraczaj dopuszczalnego obciążenia. Regularnie sprawdzaj dokręcenie śrub.';
+
+    public function index(AllegroClient $client, AllegroOfferService $service): View
+    {
+        $s = AllegroSetting::current();
+        $offers = AllegroOffer::orderBy('title')->get();
+
+        return view('allegro.index', [
+            's' => $s,
+            'offers' => $offers,
+            'prices' => $offers->mapWithKeys(fn ($o) => [$o->id => $service->price($o, $s)]),
+            'stocks' => $offers->mapWithKeys(fn ($o) => [$o->id => $service->stock($o, $s)]),
+            'orders' => AllegroOrder::latest('bought_at')->limit(50)->get(),
+            'options' => $this->options($client, $s),
+            'redirectUri' => $client->redirectUri(),
+            'appName' => config('neltools.allegro.app_name'),
+            'sandbox' => config('neltools.allegro.sandbox'),
+        ]);
+    }
+
+    public function saveClient(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'client_id' => ['required', 'string', 'max:191'],
+            'client_secret' => ['nullable', 'string', 'max:255'],
+        ], [], ['client_id' => 'Client ID', 'client_secret' => 'Client Secret']);
+        $s = AllegroSetting::current();
+        $id = trim($data['client_id']);
+        $secret = trim((string) ($data['client_secret'] ?? ''));
+        if ($secret === '' && (! $s->client_secret || $id !== $s->client_id)) {
+            return $this->back('polaczenie')->withErrors(['client_secret' => 'Wklej też Client Secret.']);
+        }
+        $changed = $id !== (string) $s->client_id;
+        $s->update(['client_id' => $id] + ($secret !== '' ? ['client_secret' => $secret] : [])
+            + ($changed ? ['refresh_token' => null, 'access_token' => null, 'connected_at' => null, 'account_login' => null] : []));
+
+        return $this->back('polaczenie')->with('status', 'Zapisano dane aplikacji. Teraz kliknij „Połącz z Allegro”.');
+    }
+
+    public function connect(Request $request, AllegroClient $client): RedirectResponse
+    {
+        $s = AllegroSetting::current();
+        if (! $s->hasClient()) {
+            return $this->back('polaczenie')->withErrors(['allegro' => 'Najpierw wklej Client ID i Client Secret.']);
+        }
+        $state = Str::random(40);
+        $request->session()->put('allegro_oauth_state', $state);
+
+        return redirect()->away($client->authUrl($s, $state));
+    }
+
+    public function callback(Request $request, AllegroClient $client): RedirectResponse
+    {
+        $expected = (string) $request->session()->pull('allegro_oauth_state', '');
+        if ($expected === '' || ! hash_equals($expected, (string) $request->query('state'))) {
+            return $this->back('polaczenie')->withErrors(['allegro' => 'Logowanie do Allegro wygasło lub zostało przerwane — kliknij „Połącz z Allegro” jeszcze raz.']);
+        }
+        if ($request->filled('error')) {
+            return $this->back('polaczenie')->withErrors(['allegro' => 'Allegro: nie udzielono dostępu ('.$request->query('error').').']);
+        }
+        try {
+            $client->exchangeCode(AllegroSetting::current(), (string) $request->query('code'));
+        } catch (Throwable $e) {
+            return $this->back('polaczenie')->withErrors(['allegro' => $e->getMessage()]);
+        }
+        Cache::forget(self::OPTIONS_CACHE);
+
+        return $this->back('ustawienia')->with('status', 'Połączono z Allegro. Sprawdź teraz ustawienia ofert.');
+    }
+
+    public function disconnect(AllegroClient $client): RedirectResponse
+    {
+        $client->disconnect(AllegroSetting::current());
+        Cache::forget(self::OPTIONS_CACHE);
+
+        return $this->back('polaczenie')->with('status', 'Odłączono konto Allegro. Wystawione oferty zostały na Allegro bez zmian.');
+    }
+
+    public function saveSettings(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'price_percent' => ['required', 'numeric', 'between:-50,300'],
+            'rounding_mode' => ['required', Rule::in(PriceCalculator::ROUNDING_MODES)],
+            'stock_reserve' => ['required', 'integer', 'between:0,1000'],
+            'vat_percent' => ['required', 'numeric', 'between:0,30'],
+            'content_source' => ['required', Rule::in(['shop', 'catalog'])],
+            'handling_time' => ['required', Rule::in(array_keys(self::HANDLING))],
+            'shipping_rates_id' => ['nullable', 'string', 'max:64'],
+            'return_policy_id' => ['nullable', 'string', 'max:64'],
+            'implied_warranty_id' => ['nullable', 'string', 'max:64'],
+            'gpsr' => ['array:'.implode(',', array_keys(self::SUPPLIERS))],
+            'gpsr.*.producer' => ['nullable', 'string', 'max:64'],
+            'gpsr.*.person' => ['nullable', 'string', 'max:64'],
+            'gpsr.*.safety' => ['nullable', 'string', 'max:5000'],
+        ], [], ['price_percent' => 'procent', 'stock_reserve' => 'zapas', 'vat_percent' => 'VAT']);
+        AllegroSetting::current()->update($data);
+
+        return $this->back('ustawienia')->with('status', 'Zapisano ustawienia. Nowe ceny trafią na Allegro przy najbliższej aktualizacji.');
+    }
+
+    public function saveAutomation(Request $request, ShopifyClient $shopify): RedirectResponse
+    {
+        $s = AllegroSetting::current();
+        $sync = $request->boolean('sync_enabled');
+        $orders = $request->boolean('orders_enabled');
+        if (($sync || $orders) && ! $s->isConnected()) {
+            return $this->back('automat')->withErrors(['allegro' => 'Najpierw połącz konto Allegro.']);
+        }
+        if ($orders && ! $s->orders_enabled) {
+            try {
+                if (! $shopify->hasScope('write_orders') || ! $shopify->hasScope('read_orders')) {
+                    return $this->back('automat')->withErrors(['allegro' => 'Aplikacja w Shopify nie ma jeszcze uprawnień do zamówień. Dodaj jej write_orders i read_orders, zainstaluj ponownie i spróbuj jeszcze raz.']);
+                }
+            } catch (Throwable $e) {
+                return $this->back('automat')->withErrors(['allegro' => 'Nie udało się sprawdzić uprawnień w Shopify: '.$e->getMessage()]);
+            }
+        }
+        // Po włączeniu przenosimy tylko zamówienia kupione od tej chwili.
+        $s->update(['sync_enabled' => $sync, 'orders_enabled' => $orders]
+            + ($orders && ! $s->orders_enabled ? ['orders_since' => now(), 'orders_checked_at' => null] : []));
+
+        return $this->back('automat')->with('status', 'Zapisano.');
+    }
+
+    public function requestSync(): RedirectResponse
+    {
+        $s = AllegroSetting::current();
+        if (! $s->isConnected()) {
+            return $this->back('polaczenie')->withErrors(['allegro' => 'Najpierw połącz konto Allegro.']);
+        }
+        $s->update(['requested_at' => now()]);
+
+        return $this->back('automat')->with('status', 'Zlecono. Serwer zacznie w ciągu minuty.');
+    }
+
+    public function addProducts(Request $request, AllegroOfferService $service): RedirectResponse
+    {
+        $data = $request->validate(['skus' => ['required', 'string', 'max:10000']], [], ['skus' => 'lista SKU']);
+        $skus = array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,;]+/', $data['skus'])))));
+        if ($skus === [] || count($skus) > 200) {
+            return $this->back('produkty')->withInput()->withErrors(['skus' => 'Wklej od 1 do 200 kodów SKU naraz.']);
+        }
+        try {
+            $r = $service->addSkus($skus);
+        } catch (Throwable $e) {
+            return $this->back('produkty')->withInput()->withErrors(['skus' => 'Nie udało się pobrać produktów ze sklepu: '.$e->getMessage()]);
+        }
+        $back = $this->back('produkty')->with('status', 'Dodano lub odświeżono: '.count($r['added']).'. Panel szuka ich teraz w katalogu Allegro (do minuty).');
+
+        return $r['missing'] === [] ? $back : $back->withErrors(['skus' => 'Nie ma w sklepie: '.implode(', ', $r['missing'])]);
+    }
+
+    public function updateProduct(Request $request, AllegroOffer $offer): RedirectResponse
+    {
+        $data = $request->validate([
+            'price_percent' => ['nullable', 'numeric', 'between:-50,300'],
+            'fixed_price' => ['nullable', 'numeric', 'between:1,100000'],
+            'product_id' => ['nullable', Rule::in(array_column($offer->candidates ?? [], 'id'))],
+        ], [], ['price_percent' => 'procent', 'fixed_price' => 'stała cena', 'product_id' => 'produkt z katalogu']);
+        $offer->update(['price_percent' => $data['price_percent'] ?? null, 'fixed_price' => $data['fixed_price'] ?? null]
+            + (! empty($data['product_id']) && ! $offer->allegro_offer_id ? ['product_id' => $data['product_id']] : []));
+
+        return $this->back('produkty')->with('status', "Zapisano: {$offer->sku}.".($offer->allegro_offer_id ? ' Nowa cena trafi na Allegro przy najbliższej aktualizacji.' : ''));
+    }
+
+    public function bulk(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'ids' => ['required', 'array'],
+            'ids.*' => ['integer'],
+            'action' => ['required', Rule::in(['draft', 'publish', 'end', 'rematch', 'remove'])],
+        ], ['ids.required' => 'Zaznacz przynajmniej jeden produkt.']);
+        if ($data['action'] !== 'remove' && ! AllegroSetting::current()->isConnected()) {
+            return $this->back('polaczenie')->withErrors(['allegro' => 'Najpierw połącz konto Allegro.']);
+        }
+
+        $done = $skipped = 0;
+        foreach (AllegroOffer::whereIn('id', $data['ids'])->get() as $o) {
+            $listed = (bool) $o->allegro_offer_id;
+            $ok = $o->status !== 'queued' && match ($data['action']) {
+                'draft' => ! $listed && $o->product_id,
+                'publish' => ($listed || $o->product_id) && ! $o->isLive(),
+                'end' => $listed && $o->isLive(),
+                'rematch' => ! $listed,
+                'remove' => ! $o->isLive(),
+            };
+            if (! $ok) {
+                $skipped++;
+
+                continue;
+            }
+            match ($data['action']) {
+                'draft' => $o->update(['status' => 'queued', 'publish_as' => 'INACTIVE', 'message' => null]),
+                'publish' => $o->update(['status' => 'queued', 'publish_as' => 'ACTIVE', 'message' => null]),
+                'end' => $o->update(['status' => 'queued', 'publish_as' => 'ENDED', 'message' => null]),
+                'rematch' => $o->update(['status' => 'matching', 'message' => null]),
+                'remove' => $o->delete(),
+            };
+            $done++;
+        }
+        $msg = $data['action'] === 'remove' ? "Usunięto z listy: {$done}." : "Zlecono: {$done}. Serwer zacznie w ciągu minuty, odśwież potem stronę.";
+
+        return $this->back('produkty')->with('status', $msg.($skipped ? " Pominięto {$skipped} (ta czynność ich nie dotyczy albo już czekają w kolejce)." : ''));
+    }
+
+    private function back(string $anchor): RedirectResponse
+    {
+        return redirect()->to(route('allegro.index').'#'.$anchor);
+    }
+
+    /** Cenniki, warunki i dane producentów z konta Allegro (pamiętane 10 min). */
+    private function options(AllegroClient $client, AllegroSetting $s): array
+    {
+        $empty = ['shipping' => [], 'returns' => [], 'warranties' => [], 'producers' => [], 'persons' => [], 'errors' => []];
+        if (! $s->isConnected()) {
+            return $empty;
+        }
+        if ($cached = Cache::get(self::OPTIONS_CACHE)) {
+            return $cached;
+        }
+        $out = $empty;
+        foreach ([
+            'shipping' => ['/sale/shipping-rates', 'shippingRates'],
+            'returns' => ['/after-sales-service-conditions/return-policies', 'returnPolicies'],
+            'warranties' => ['/after-sales-service-conditions/implied-warranties', 'impliedWarranties'],
+            'producers' => ['/sale/responsible-producers', 'responsibleProducers'],
+            'persons' => ['/sale/responsible-persons', 'responsiblePersons'],
+        ] as $key => [$path, $field]) {
+            try {
+                foreach ($client->get($path)[$field] ?? [] as $row) {
+                    $out[$key][(string) $row['id']] = (string) ($row['name'] ?? $row['id']);
+                }
+            } catch (Throwable $e) {
+                $out['errors'][] = $e->getMessage();
+            }
+        }
+        if ($out['errors'] === []) {
+            Cache::put(self::OPTIONS_CACHE, $out, 600);
+        }
+
+        return $out;
+    }
+}

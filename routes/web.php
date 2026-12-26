@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AllegroController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DropXlController;
@@ -21,6 +22,9 @@ Route::middleware('guest.admin')->group(function () {
 // Grafiki postów — publicznie (Facebook i Instagram pobierają obraz z adresu), adres to losowy 40-znakowy klucz.
 Route::get('/social/obraz/{token}.jpg', [SocialController::class, 'image'])
     ->where('token', '[A-Za-z0-9]{40}')->name('social.image');
+
+// Opis aplikacji wymagany przez Allegro w nagłówku każdego zapytania (User-Agent).
+Route::view('/allegro-info', 'allegro.info')->name('allegro.info');
 
 Route::middleware('admin')->group(function () {
     Route::get('/', DashboardController::class)->name('dashboard');
@@ -113,4 +117,17 @@ Route::middleware('admin')->group(function () {
     Route::post('/social/{post}/zamien', [SocialController::class, 'replace'])->name('social.replace');
     Route::post('/social/{post}/nowa-ramka', [SocialController::class, 'reframe'])->name('social.reframe');
     Route::post('/social/{post}/nowa-tresc', [SocialController::class, 'rewrite'])->name('social.rewrite');
+
+    // Allegro — oferty z produktów sklepu, stany i ceny, zamówienia do Shopify
+    Route::get('/allegro', [AllegroController::class, 'index'])->name('allegro.index');
+    Route::post('/allegro/klient', [AllegroController::class, 'saveClient'])->name('allegro.client');
+    Route::post('/allegro/polacz', [AllegroController::class, 'connect'])->name('allegro.connect');
+    Route::get('/allegro/callback', [AllegroController::class, 'callback'])->name('allegro.callback');
+    Route::post('/allegro/odlacz', [AllegroController::class, 'disconnect'])->name('allegro.disconnect');
+    Route::post('/allegro/ustawienia', [AllegroController::class, 'saveSettings'])->name('allegro.settings');
+    Route::post('/allegro/automat', [AllegroController::class, 'saveAutomation'])->name('allegro.automation');
+    Route::post('/allegro/aktualizuj', [AllegroController::class, 'requestSync'])->name('allegro.sync');
+    Route::post('/allegro/produkty', [AllegroController::class, 'addProducts'])->name('allegro.products.add');
+    Route::post('/allegro/produkty/akcja', [AllegroController::class, 'bulk'])->name('allegro.products.bulk');
+    Route::post('/allegro/produkty/{offer}', [AllegroController::class, 'updateProduct'])->name('allegro.products.update');
 });
