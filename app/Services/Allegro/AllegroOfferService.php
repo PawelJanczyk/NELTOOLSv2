@@ -4,6 +4,7 @@ namespace App\Services\Allegro;
 
 use App\Models\AllegroOffer;
 use App\Models\AllegroSetting;
+use App\Models\SyncProduct;
 use App\Models\SyncSetting;
 use App\Services\PriceCalculator;
 use App\Services\ShopifyClient;
@@ -77,7 +78,7 @@ class AllegroOfferService
                 $added[$wanted] = $sku;
                 $offer = AllegroOffer::firstOrNew(['sku' => $sku]);
                 $offer->fill([
-                    'ean' => preg_replace('/\D/', '', (string) ($v['barcode'] ?? '')) ?: null,
+                    'ean' => preg_replace('/\D/', '', (string) ($v['barcode'] ?? '')) ?: self::feedEan($sku),
                     'shopify_product_id' => $v['product']['id'],
                     'shopify_variant_id' => $v['id'],
                     'title' => mb_substr((string) $v['product']['title'], 0, 500),
@@ -94,12 +95,23 @@ class AllegroOfferService
         return ['added' => array_values($added), 'missing' => array_values(array_diff($skus, array_keys($added)))];
     }
 
+    /** Kod EAN z ostatniego pliku Songmics — dla produktów, które w sklepie nie mają kodu kreskowego. */
+    private static function feedEan(string $sku): ?string
+    {
+        $ean = SyncProduct::where('sku', $sku)->whereNotNull('ean')->where('ean', '!=', '')->latest('id')->value('ean');
+
+        return preg_replace('/\D/', '', (string) $ean) ?: null;
+    }
+
     /** Szuka produktu w katalogu Allegro po kodzie EAN. */
     public function match(AllegroOffer $o): void
     {
         try {
             if (! $o->ean) {
-                $o->update(['status' => 'no_match', 'message' => 'Produkt nie ma kodu EAN w sklepie.']);
+                $o->ean = self::feedEan($o->sku);
+            }
+            if (! $o->ean) {
+                $o->update(['status' => 'no_match', 'message' => 'Produkt nie ma kodu EAN ani w sklepie, ani w pliku Songmics.']);
 
                 return;
             }
