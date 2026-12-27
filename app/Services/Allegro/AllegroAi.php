@@ -15,7 +15,7 @@ class AllegroAi
     }
 
     /**
-     * @param array<int|string, string> $images podpis => adres zdjęcia
+     * @param array<string, string> $images podpis => zdjęcie z self::image()
      * @return array<string, mixed>
      */
     public function ask(string $system, string $text, array $images = []): array
@@ -42,6 +42,18 @@ class AllegroAi
         }
 
         return $out;
+    }
+
+    /** Pobiera zdjęcie na serwer; OpenAI samo często nie zdąża pobrać go ze sklepu. */
+    public function image(string $url): string
+    {
+        $res = Http::timeout(30)->retry(3, 1000, throw: false)->get($url);
+        $type = strtolower(trim(explode(';', $res->header('Content-Type'))[0]));
+        if ($res->failed() || ! in_array($type, ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], true)) {
+            throw new RuntimeException('Nie udało się pobrać zdjęcia do sprawdzenia (HTTP '.$res->status().').');
+        }
+
+        return 'data:'.$type.';base64,'.base64_encode($res->body());
     }
 
     private static function error(Response $res): string

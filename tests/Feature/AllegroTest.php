@@ -69,7 +69,8 @@ class AllegroTest extends TestCase
         config(['neltools.shopify.shop_domain' => 'test.myshopify.com', 'neltools.shopify.admin_access_token' => 'shpat_test',
             'neltools.shopify.client_id' => null, 'neltools.openai.api_key' => null, 'neltools.shopify.enable_writes' => true]);
         Http::preventStrayRequests();
-        Http::fake(['api.allegro.pl/*' => $this->allegro(...), 'test.myshopify.com/*' => $this->shopify(...), 'api.openai.com/*' => $this->openai(...)]);
+        Http::fake(['api.allegro.pl/*' => $this->allegro(...), 'test.myshopify.com/*' => $this->shopify(...), 'api.openai.com/*' => $this->openai(...),
+            'cdn.shopify.com/*' => fn (Request $r) => Http::response(basename(parse_url($r->url(), PHP_URL_PATH)), 200, ['Content-Type' => 'image/jpeg'])]);
     }
 
     private function openai(Request $r)
@@ -77,6 +78,10 @@ class AllegroTest extends TestCase
         $this->calls[] = ['AI', $r['messages'][0]['content'], $r['messages'][1]['content']];
         foreach ($this->ai as $needle => $answer) {
             if (str_contains($r['messages'][0]['content'], $needle)) {
+                if ($answer instanceof \Closure) {
+                    $answer = $answer(base64_decode(explode(',', $r['messages'][1]['content'][2]['image_url']['url'])[1]));
+                }
+
                 return Http::response(['choices' => [['message' => ['content' => json_encode($answer)]]]]);
             }
         }
@@ -470,7 +475,7 @@ class AllegroTest extends TestCase
             'krótką polską nazwę' => ['name' => 'wieszak stojący'],
             'Wybierz jedną kategorię' => ['choice' => 1],
             'Wypełniasz' => ['values' => ['3' => ['Czarny'], '4' => ['72'], '5' => ['9.5']]],
-            'Sprawdzasz zdjęcia' => ['images' => [['n' => 1, 'text' => '', 'graphics' => false]]],
+            'Sprawdzasz zdjęcie' => ['overlay_text' => '', 'icons' => false],
         ];
 
         return $this->listed(['title' => 'Wieszak stojący VASAGLE czarny', 'status' => 'matching', 'allegro_offer_id' => null, 'product_id' => null, 'allegro_status' => null]);
@@ -480,9 +485,12 @@ class AllegroTest extends TestCase
     {
         $this->catalog = [];
         $this->media = ['https://cdn.shopify.com/a.jpg?v=1', 'https://cdn.shopify.com/b.jpg', 'https://cdn.shopify.com/c.jpg', 'https://cdn.shopify.com/d.jpg'];
-        $o = $this->auto(['Sprawdzasz zdjęcia' => ['images' => [
-            ['n' => 1, 'text' => 'Łatwy montaż', 'graphics' => false], ['n' => 2, 'text' => '72 cm 183cm VASAGLE', 'graphics' => false], ['n' => 3, 'text' => '', 'graphics' => true],
-        ]]]); // zdjęcie 4 bez oceny też odpada
+        $o = $this->auto(['Sprawdzasz zdjęcie' => fn (string $file) => [
+            'a.jpg' => ['overlay_text' => 'Łatwy montaż', 'icons' => false],
+            'b.jpg' => ['overlay_text' => '72 cm 183cm VASAGLE by SONGMICS HOME', 'icons' => false],
+            'c.jpg' => ['overlay_text' => '', 'icons' => true],
+            'd.jpg' => [], // bez oceny też odpada
+        ][$file]]);
         $this->run_(false);
 
         [$body] = $this->sent('POST');
@@ -556,6 +564,19 @@ class AllegroTest extends TestCase
         $this->onOfferCreate = null;
         $this->run_(false);
         $this->assertSame(['id' => 'prod-9'], $this->sent('POST')[1]['productSet'][0]['product']);
+    }
+
+    public function test_product_known_under_other_ean_is_found_by_code_from_error(): void
+    {
+        $this->catalog = [];
+        $o = $this->auto();
+        $this->onOfferCreate = function () {
+            $this->catalog = [['id' => 'prod-8', 'name' => 'Wieszak', 'category' => ['id' => '1', 'path' => []]]];
+
+            return Http::response(['errors' => [['code' => 'X', 'userMessage' => 'Niepoprawna wartość parametru EAN/ISBN/ISSN (225693) dla produktu w ofercie. Prawidłowa wartość parametru dla produktu to: "194343644554, 0194343644554".']]], 422);
+        };
+        $this->run_(false);
+        $this->assertSame(['ready', 'prod-8', true], [$o->refresh()->status, $o->product_id, $o->verified]);
     }
 
     public function test_ai_failure_never_publishes_and_is_retried_later(): void

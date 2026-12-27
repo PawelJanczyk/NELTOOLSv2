@@ -165,6 +165,19 @@ class AllegroOfferService
         $o->save();
     }
 
+    /** Produkty z katalogu wskazane w błędzie: numerem albo kodem EAN (gdy producent zmienił kod). */
+    private function knownProducts(AllegroException $e): array
+    {
+        if ($id = $e->knownProductId()) {
+            return [$this->allegro->get('/sale/products/'.$id)];
+        }
+        if (! preg_match('/EAN.*?"\s*(\d{8,14})\b/su', $e->getMessage(), $m)) {
+            return [];
+        }
+
+        return array_slice($this->allegro->get('/sale/products', ['phrase' => $m[1], 'mode' => 'GTIN', 'language' => 'pl-PL'])['products'] ?? [], 0, 10);
+    }
+
     private static function candidate(array $p): array
     {
         return [
@@ -260,15 +273,16 @@ class AllegroOfferService
             $this->storeState($o, $res);
         } catch (Throwable $e) {
             // Allegro rozpoznało w „nowym” produkcie znany z katalogu: sprawdzamy go i wystawiamy na nim
-            if ($e instanceof AllegroException && ! $o->allegro_offer_id && ! $o->product_id && $known = $e->knownProductId()) {
+            if ($e instanceof AllegroException && ! $o->allegro_offer_id && ! $o->product_id) {
                 try {
-                    $product = $this->allegro->get('/sale/products/'.$known);
-                    $o->publish_as = null;
-                    $this->useCatalog($o, [$product], [self::candidate($product)]);
+                    if ($products = $this->knownProducts($e)) {
+                        $o->publish_as = null;
+                        $this->useCatalog($o, $products, array_map(self::candidate(...), $products));
 
-                    return;
+                        return;
+                    }
                 } catch (Throwable) {
-                    // pokazujemy pierwotny błąd
+                    $o->refresh(); // pokazujemy pierwotny błąd
                 }
             }
             $o->update(['status' => $o->allegro_offer_id ? 'listed' : 'error', 'publish_as' => null, 'message' => self::short($e)]);

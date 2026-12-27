@@ -16,6 +16,7 @@
             $o->allegro_status === 'ACTIVATING' => ['possible_match', 'Aktywuje się'],
             $o->allegro_status === 'ENDED' && $o->ended_by === 'EMPTY_STOCK' => ['no_stock', 'Wstrzymana (brak towaru)'],
             $o->allegro_status === 'ENDED' => ['no_stock', 'Zakończona'],
+            isset($o->product_data['product']['name']) && ! $o->message => ['possible_match', 'Allegro sprawdza nowy produkt'],
             default => ['missing_from_csv', 'Szkic na Allegro'],
         };
     };
