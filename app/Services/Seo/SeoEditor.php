@@ -135,6 +135,9 @@ class SeoEditor
             }
             $alts = array_map(fn ($a) => trim((string) $a), array_values((array) ($r['data']['alts'] ?? [])));
             $problems = $this->problems($after, $source);
+            if (isset($after['title']) && $this->titleTaken($after['title'], $p['id'])) {
+                $problems[] = 'Taki tytuł ma już inny produkt. Wyróżnij ten produkt cechą, która jest w jego danych.';
+            }
             if (count($alts) !== count($altIds)) {
                 $problems[] = 'Liczba opisów zdjęć ma wynosić '.count($altIds).'.';
             }
@@ -190,6 +193,14 @@ class SeoEditor
         }
 
         return $out;
+    }
+
+    /** Bliźniacze produkty nie mogą dostać tego samego nowego tytułu. */
+    private function titleTaken(string $title, string $productId): bool
+    {
+        return SeoItem::where('kind', 'product')->where('shopify_id', '!=', $productId)->where('title', $title)->exists()
+            || SeoProposal::whereIn('status', ['pending', 'applied'])->where('shopify_product_id', '!=', $productId)
+                ->get(['after'])->contains(fn (SeoProposal $p) => mb_strtolower($p->after['title'] ?? '') === mb_strtolower($title));
     }
 
     /** @return array<int, string> */
