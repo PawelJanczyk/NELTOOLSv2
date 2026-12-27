@@ -7,6 +7,7 @@ use App\Models\AllegroOrder;
 use App\Models\AllegroSetting;
 use App\Services\Allegro\AllegroClient;
 use App\Services\Allegro\AllegroOfferService;
+use App\Services\Allegro\AllegroProductBuilder;
 use App\Services\PriceCalculator;
 use App\Services\ShopifyClient;
 use Illuminate\Http\RedirectResponse;
@@ -25,7 +26,7 @@ class AllegroController extends Controller
 
     public const SUPPLIERS = ['songmics' => 'Songmics / Vasagle', 'dropxl' => 'DropXL'];
 
-    public const SAFETY_HINT = 'Przed montażem i użyciem przeczytaj instrukcję i zachowaj ją na przyszłość. Montaż powinna wykonać osoba dorosła. Małe elementy i folie trzymaj z dala od dzieci — ryzyko zadławienia i uduszenia. Meble i wieszaki przymocuj do ściany, jeśli przewiduje to instrukcja — ryzyko przewrócenia. Nie przekraczaj dopuszczalnego obciążenia. Regularnie sprawdzaj dokręcenie śrub.';
+    public const SAFETY_HINT = 'Przed montażem i użyciem przeczytaj instrukcję i zachowaj ją na przyszłość. Montaż powinna wykonać osoba dorosła. Małe elementy i folie trzymaj z dala od dzieci (ryzyko zadławienia i uduszenia). Meble i wieszaki przymocuj do ściany, jeśli przewiduje to instrukcja (ryzyko przewrócenia). Nie przekraczaj dopuszczalnego obciążenia. Regularnie sprawdzaj dokręcenie śrub.';
 
     public function index(AllegroClient $client, AllegroOfferService $service): View
     {
@@ -125,13 +126,17 @@ class AllegroController extends Controller
         return $this->back('ustawienia')->with('status', 'Zapisano ustawienia. Nowe ceny trafią na Allegro przy najbliższej aktualizacji.');
     }
 
-    public function saveAutomation(Request $request, ShopifyClient $shopify): RedirectResponse
+    public function saveAutomation(Request $request, ShopifyClient $shopify, AllegroProductBuilder $builder): RedirectResponse
     {
         $s = AllegroSetting::current();
         $sync = $request->boolean('sync_enabled');
         $orders = $request->boolean('orders_enabled');
-        if (($sync || $orders) && ! $s->isConnected()) {
+        $auto = $request->boolean('auto_enabled');
+        if (($sync || $orders || $auto) && ! $s->isConnected()) {
             return $this->back('automat')->withErrors(['allegro' => 'Najpierw połącz konto Allegro.']);
+        }
+        if ($auto && ! $builder->isConfigured()) {
+            return $this->back('automat')->withErrors(['allegro' => 'Automatyczne wystawianie potrzebuje klucza OpenAI na serwerze (OPENAI_API_KEY).']);
         }
         if ($orders && ! $s->orders_enabled) {
             try {
@@ -143,7 +148,11 @@ class AllegroController extends Controller
             }
         }
         // Po włączeniu przenosimy tylko zamówienia kupione od tej chwili.
-        $s->update(['sync_enabled' => $sync, 'orders_enabled' => $orders]
+        if ($auto && ! $s->auto_enabled) {
+            // niewystawione jeszcze produkty przechodzą sprawdzenie od nowa, zanim automat je wystawi
+            AllegroOffer::whereNull('allegro_offer_id')->whereIn('status', ['ready', 'no_match', 'error'])->update(['status' => 'matching', 'message' => null]);
+        }
+        $s->update(['sync_enabled' => $sync, 'orders_enabled' => $orders, 'auto_enabled' => $auto]
             + ($orders && ! $s->orders_enabled ? ['orders_since' => now(), 'orders_checked_at' => null] : []));
 
         return $this->back('automat')->with('status', 'Zapisano.');
@@ -185,7 +194,8 @@ class AllegroController extends Controller
             'product_id' => ['nullable', Rule::in(array_column($offer->candidates ?? [], 'id'))],
         ], [], ['price_percent' => 'procent', 'fixed_price' => 'stała cena', 'product_id' => 'produkt z katalogu']);
         $offer->update(['price_percent' => $data['price_percent'] ?? null, 'fixed_price' => $data['fixed_price'] ?? null]
-            + (! empty($data['product_id']) && ! $offer->allegro_offer_id ? ['product_id' => $data['product_id']] : []));
+            + (! empty($data['product_id']) && ! $offer->allegro_offer_id && $data['product_id'] !== $offer->product_id
+                ? ['product_id' => $data['product_id'], 'product_data' => null, 'verified' => true, 'message' => null] : []));
 
         return $this->back('produkty')->with('status', "Zapisano: {$offer->sku}.".($offer->allegro_offer_id ? ' Nowa cena trafi na Allegro przy najbliższej aktualizacji.' : ''));
     }
@@ -205,8 +215,8 @@ class AllegroController extends Controller
         foreach (AllegroOffer::whereIn('id', $data['ids'])->get() as $o) {
             $listed = (bool) $o->allegro_offer_id;
             $ok = $o->status !== 'queued' && match ($data['action']) {
-                'draft' => ! $listed && $o->product_id,
-                'publish' => ($listed || $o->product_id) && ! $o->isLive(),
+                'draft' => ! $listed && $o->canBeListed(),
+                'publish' => ($listed || $o->canBeListed()) && ! $o->isLive(),
                 'end' => $listed && $o->isLive(),
                 'rematch' => ! $listed,
                 'remove' => ! $o->isLive(),

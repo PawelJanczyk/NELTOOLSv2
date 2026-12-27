@@ -5,7 +5,6 @@ namespace App\Services\Allegro;
 use App\Models\AllegroOffer;
 use App\Models\AllegroSetting;
 use App\Models\SyncProduct;
-use App\Models\SyncSetting;
 use App\Services\PriceCalculator;
 use App\Services\ShopifyClient;
 use RuntimeException;
@@ -16,6 +15,7 @@ use Throwable;
  *
  * Zasady:
  *  - na Allegro trafiają tylko produkty dodane ręcznie do listy (po SKU),
+ *  - automat (gdy włączony) sam wystawia te, których dane się zgadzają; resztę opisuje i zostawia człowiekowi,
  *  - cena Allegro = stała cena produktu albo cena w sklepie + procent (własny produktu lub ogólny),
  *  - stan Allegro = stan w sklepie minus zapas bezpieczeństwa; szkic lub usunięty produkt = 0,
  *  - stan 0 kończy ofertę (tak działa Allegro); gdy towar wróci, oferta jest wznawiana,
@@ -28,6 +28,7 @@ class AllegroOfferService
         private readonly AllegroClient $allegro,
         private readonly ShopifyClient $shopify,
         private readonly PriceCalculator $calculator,
+        private readonly AllegroProductBuilder $builder,
     ) {}
 
     public function price(AllegroOffer $o, AllegroSetting $s): ?float
@@ -116,25 +117,94 @@ class AllegroOfferService
                 return;
             }
             $products = $this->allegro->get('/sale/products', ['phrase' => $o->ean, 'mode' => 'GTIN', 'language' => 'pl-PL'])['products'] ?? [];
-            $candidates = array_map(fn ($p) => [
-                'id' => (string) $p['id'],
-                'name' => (string) ($p['name'] ?? ''),
-                'image' => $p['images'][0]['url'] ?? null,
-                'category' => implode(' > ', array_column($p['category']['path'] ?? [], 'name')),
-            ], array_slice($products, 0, 10));
+            $candidates = array_map(self::candidate(...), array_slice($products, 0, 10));
 
+            $ai = $this->builder->isConfigured();
             if ($candidates === []) {
-                $o->update(['status' => 'no_match', 'candidates' => null, 'product_id' => null,
-                    'message' => 'Allegro nie ma w katalogu produktu o kodzie '.$o->ean.'. Taki trzeba wystawić ręcznie na Allegro (z SKU w polu „Sygnatura”), a panel go potem przejmie.']);
+                $o->fill(['candidates' => null, 'product_id' => null, 'product_data' => null, 'verified' => null]);
+                if (! $ai) {
+                    $o->fill(['status' => 'no_match', 'message' => 'Allegro nie ma w katalogu produktu o kodzie '.$o->ean.', a do założenia nowego panel potrzebuje klucza OpenAI na serwerze.'])->save();
+
+                    return;
+                }
+                try {
+                    $o->fill(['product_data' => $this->builder->newProduct($o), 'verified' => true, 'status' => 'ready', 'message' => null]);
+                } catch (AllegroDataMissing $e) {
+                    $o->fill(['status' => 'no_match', 'message' => self::short($e)]);
+                }
+                $o->save();
 
                 return;
             }
-            $keep = in_array($o->product_id, array_column($candidates, 'id'), true) ? $o->product_id : $candidates[0]['id'];
-            $o->update(['status' => 'ready', 'candidates' => $candidates, 'product_id' => $keep,
-                'message' => count($candidates) > 1 ? 'W katalogu Allegro jest kilka produktów z tym kodem — sprawdź, czy wybrany jest właściwy.' : null]);
+
+            $this->useCatalog($o, array_slice($products, 0, 10), $candidates);
         } catch (Throwable $e) {
             $o->update(['status' => 'error', 'message' => self::short($e)]);
         }
+    }
+
+    /** Przypisuje produkt z katalogu, po sprawdzeniu przez AI, że to ten sam towar. */
+    private function useCatalog(AllegroOffer $o, array $products, array $candidates): void
+    {
+        $index = array_search($o->product_id, array_column($candidates, 'id'), true) ?: 0;
+        $o->fill(['status' => 'ready', 'candidates' => $candidates, 'product_id' => $candidates[$index]['id'], 'product_data' => null, 'verified' => null,
+            'message' => count($candidates) > 1 ? 'W katalogu Allegro jest kilka produktów z tym kodem. Sprawdź, czy wybrany jest właściwy.' : null]);
+        if ($this->builder->isConfigured()) {
+            $pick = $this->builder->pickFromCatalog($o, $products);
+            if ($pick['index'] === null) {
+                $o->fill(['verified' => false, 'message' => 'Automat tego nie wystawi, bo produkt w katalogu Allegro się nie zgadza: '.$pick['reason']]);
+            } else {
+                $o->fill(['product_id' => $candidates[$pick['index']]['id'], 'message' => null]);
+                try {
+                    $o->fill(['product_data' => $this->builder->completeCatalogProduct($o, $products[$pick['index']]) ?: null, 'verified' => true]);
+                } catch (AllegroDataMissing $e) {
+                    $o->fill(['verified' => false, 'message' => self::short($e)]);
+                }
+            }
+        }
+        $o->save();
+    }
+
+    private static function candidate(array $p): array
+    {
+        return [
+            'id' => (string) $p['id'],
+            'name' => (string) ($p['name'] ?? ''),
+            'image' => $p['images'][0]['url'] ?? null,
+            'category' => implode(' > ', array_column($p['category']['path'] ?? [], 'name')),
+        ];
+    }
+
+    /**
+     * Automat: zleca wystawienie produktów sprawdzonych i dostępnych. Reszta czeka, np. aż wróci towar.
+     *
+     * @return int ile zlecono
+     */
+    public function queueReady(): int
+    {
+        $s = AllegroSetting::current();
+        // błędy (np. chwilowa awaria) ponawiamy po 6 godzinach, brakujące dane sprawdzamy raz na dobę
+        foreach (['error' => 6, 'no_match' => 24] as $status => $hours) {
+            AllegroOffer::where('status', $status)->whereNull('allegro_offer_id')->where('updated_at', '<', now()->subHours($hours))
+                ->update(['status' => 'matching']);
+        }
+        $offers = AllegroOffer::where('status', 'ready')->where('verified', true)->whereNull('allegro_offer_id')->get();
+        $this->refreshShop($offers->all());
+        $n = 0;
+        foreach ($offers as $o) {
+            if (! $o->canBeListed() || $this->price($o, $s) === null) {
+                continue;
+            }
+            if ($this->stock($o, $s) < 1) {
+                $o->update(['message' => "Czeka na towar: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa {$s->stock_reserve} szt. Automat wystawi, gdy stan wzrośnie."]);
+
+                continue;
+            }
+            $o->update(['status' => 'queued', 'publish_as' => 'ACTIVE', 'message' => null]);
+            $n++;
+        }
+
+        return $n;
     }
 
     /** Wykonuje zlecenie z panelu: szkic, wystawienie albo zakończenie oferty. */
@@ -176,7 +246,7 @@ class AllegroOfferService
                 $res = $this->allegro->patch('/sale/product-offers/'.$o->allegro_offer_id, self::priceBody($price) + self::stockBody($stock)
                     + ($active && ! $o->isLive() ? ['publication' => ['status' => 'ACTIVE']] : []));
             } else {
-                if (! $o->product_id) {
+                if (! $o->canBeListed()) {
                     throw new RuntimeException('Najpierw trzeba dopasować produkt z katalogu Allegro.');
                 }
                 $res = $this->allegro->post('/sale/product-offers', $this->payload($o, $s, $price, $stock));
@@ -189,6 +259,18 @@ class AllegroOfferService
             $o->save();
             $this->storeState($o, $res);
         } catch (Throwable $e) {
+            // Allegro rozpoznało w „nowym” produkcie znany z katalogu: sprawdzamy go i wystawiamy na nim
+            if ($e instanceof AllegroException && ! $o->allegro_offer_id && ! $o->product_id && $known = $e->knownProductId()) {
+                try {
+                    $product = $this->allegro->get('/sale/products/'.$known);
+                    $o->publish_as = null;
+                    $this->useCatalog($o, [$product], [self::candidate($product)]);
+
+                    return;
+                } catch (Throwable) {
+                    // pokazujemy pierwotny błąd
+                }
+            }
             $o->update(['status' => $o->allegro_offer_id ? 'listed' : 'error', 'publish_as' => null, 'message' => self::short($e)]);
         }
     }
@@ -291,16 +373,21 @@ class AllegroOfferService
     private function payload(AllegroOffer $o, AllegroSetting $s, float $price, int $stock): array
     {
         $gpsr = $s->gpsrFor($o->supplier);
+        $content = $s->content_source === 'shop' || ! $o->product_id ? $this->shopContent($o) : [];
+        $product = ($o->product_id ? ['id' => $o->product_id] : []) + ($o->product_data['product'] ?? []);
+        if (! $o->product_id) {
+            $product['images'] = $content['images'] ?? [];
+        }
         $body = [
             'name' => AllegroContent::title($o->title),
             'language' => 'pl-PL',
             'external' => ['id' => $o->sku],
             'productSet' => [array_filter([
-                'product' => ['id' => $o->product_id],
+                'product' => $product,
                 'quantity' => ['value' => 1],
                 'responsibleProducer' => $gpsr['producer'] ? ['type' => 'ID', 'id' => $gpsr['producer']] : null,
                 'responsiblePerson' => $gpsr['person'] ? ['id' => $gpsr['person']] : null,
-                'safetyInformation' => $gpsr['safety'] ? ['type' => 'TEXT', 'description' => $gpsr['safety']] : null,
+                'safetyInformation' => $gpsr['safety'] ? ['type' => 'TEXT', 'description' => self::plainDashes($gpsr['safety'])] : null,
             ])],
             'publication' => ['status' => $o->publish_as === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE'],
             'payments' => ['invoice' => 'VAT'],
@@ -317,27 +404,28 @@ class AllegroOfferService
         if ($after !== []) {
             $body['afterSalesServices'] = $after;
         }
-        if ($s->content_source === 'shop') {
-            $body += $this->shopContent($o);
+        if (! empty($o->product_data['offer'])) {
+            $body['parameters'] = $o->product_data['offer'];
         }
 
-        return $body;
+        return $body + $content;
     }
 
     /** Zdjęcia i opis ze sklepu; czego brakuje, Allegro bierze ze swojego katalogu. */
     private function shopContent(AllegroOffer $o): array
     {
-        $data = $this->shopify->graphql(
-            'query($id: ID!) { product(id: $id) { descriptionHtml media(first: 16, query: "media_type:IMAGE") { nodes { preview { image { url } } } } } }',
-            ['id' => $o->shopify_product_id],
-        )['product'] ?? [];
-        $description = AllegroContent::description((string) ($data['descriptionHtml'] ?? ''), [(string) SyncSetting::current()->delivery_note]);
-        $images = array_values(array_filter(array_map(fn ($m) => $m['preview']['image']['url'] ?? null, $data['media']['nodes'] ?? [])));
+        ['html' => $html, 'images' => $images] = $this->builder->shopContent($o);
 
         return array_filter([
-            'images' => $images,
-            'description' => $description !== '' ? ['sections' => [['items' => [['type' => 'TEXT', 'content' => $description]]]]] : null,
+            'images' => $this->builder->isConfigured() ? $this->builder->cleanImages($images) : $images,
+            'description' => $html !== '' ? ['sections' => [['items' => [['type' => 'TEXT', 'content' => $html]]]]] : null,
         ]);
+    }
+
+    /** Allegro odrzuca w informacjach o bezpieczeństwie długie myślniki (i pomija wtedy także producenta). */
+    private static function plainDashes(string $s): string
+    {
+        return str_replace(['—', '–'], '-', $s);
     }
 
     private static function priceBody(float $price): array

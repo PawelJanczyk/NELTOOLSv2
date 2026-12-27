@@ -23,7 +23,7 @@ class AllegroRunner
 
     private static function isDue(AllegroSetting $s): bool
     {
-        return ($s->sync_enabled || $s->orders_enabled)
+        return ($s->sync_enabled || $s->orders_enabled || $s->auto_enabled)
             && ($s->last_run_at === null || $s->last_run_at->lte(now()->subMinutes(self::EVERY_MINUTES)));
     }
 
@@ -48,10 +48,18 @@ class AllegroRunner
             $msg[] = 'Zamówienia — błąd: '.$e->getMessage();
         }
 
-        foreach (AllegroOffer::where('status', 'matching')->limit(100)->get() as $offer) {
+        // Dopasowanie z pomocą AI trwa po kilkanaście sekund, więc robimy je partiami; reszta w następnej minucie.
+        foreach (AllegroOffer::where('status', 'matching')->limit(10)->get() as $offer) {
             $this->offers->match($offer);
         }
-        foreach (AllegroOffer::where('status', 'queued')->limit(100)->get() as $offer) {
+        try {
+            if ($s->auto_enabled && ($n = $this->offers->queueReady()) > 0) {
+                $msg[] = "Automat wystawia: {$n}.";
+            }
+        } catch (Throwable $e) {
+            $msg[] = 'Automatyczne wystawianie, błąd: '.$e->getMessage();
+        }
+        foreach (AllegroOffer::where('status', 'queued')->limit(20)->get() as $offer) {
             $this->offers->processQueued($offer);
         }
 

@@ -87,7 +87,7 @@ class AllegroClient
             $res = $call($this->http($this->accessToken(force: true)));
         }
         if ($res->failed()) {
-            throw new AllegroException(self::error($res), $res->status());
+            throw new AllegroException(self::error($res), $res->status(), (array) $res->json('errors', []));
         }
 
         return $res->json() ?? [];
