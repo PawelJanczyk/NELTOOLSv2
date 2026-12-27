@@ -14,6 +14,8 @@ class AllegroOffer extends Model
         'price_percent' => 'float',
         'fixed_price' => 'float',
         'candidates' => 'array',
+        'product_data' => 'array',
+        'verified' => 'boolean',
         'sent_price' => 'float',
         'sent_stock' => 'integer',
         'checked_at' => 'datetime',
@@ -23,6 +25,12 @@ class AllegroOffer extends Model
     public function isLive(): bool
     {
         return in_array($this->allegro_status, ['ACTIVE', 'ACTIVATING'], true);
+    }
+
+    /** Jest produkt z katalogu albo komplet danych do założenia nowego. */
+    public function canBeListed(): bool
+    {
+        return $this->product_id !== null || isset($this->product_data['product']['name']);
     }
 
     public function offerUrl(): ?string

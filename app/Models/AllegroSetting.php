@@ -19,6 +19,7 @@ class AllegroSetting extends Model
         'stock_reserve' => 'integer',
         'gpsr' => 'array',
         'sync_enabled' => 'boolean',
+        'auto_enabled' => 'boolean',
         'orders_enabled' => 'boolean',
         'orders_since' => 'datetime',
         'orders_checked_at' => 'datetime',

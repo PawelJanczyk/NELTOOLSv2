@@ -8,7 +8,8 @@
         return match (true) {
             $o->status === 'queued' => ['possible_match', $o->publish_as === 'ENDED' ? 'Kończę…' : 'W kolejce…'],
             $o->status === 'matching' => ['possible_match', 'Szukam w katalogu…'],
-            $o->status === 'no_match' => ['missing_from_csv', 'Brak w katalogu'],
+            $o->status === 'no_match' => ['missing_from_csv', 'Brakuje danych'],
+            $o->status === 'ready' && $o->verified === false => ['invalid', 'Do sprawdzenia'],
             $o->status === 'error' => ['invalid', 'Błąd'],
             $o->status === 'ready' => ['new', 'Gotowy do wystawienia'],
             $o->allegro_status === 'ACTIVE' => ['existing', 'Aktywna'],
@@ -137,7 +138,7 @@
         <button class="btn ghost" form="al-bulk" name="action" value="rematch">Szukaj w katalogu ponownie</button>
         <button class="btn ghost" form="al-bulk" name="action" value="remove">Usuń z listy</button>
     </div>
-    <p class="muted">Szkicu nie widzą kupujący: możesz go obejrzeć i poprawić na Allegro. „Wystaw” publikuje ofertę od razu.</p>
+    <p class="muted">{{ $s->auto_enabled ? 'Automat jest włączony: dodane i sprawdzone produkty wystawia sam. ' : '' }}Szkicu nie widzą kupujący: możesz go obejrzeć i poprawić na Allegro. „Wystaw” publikuje ofertę od razu.</p>
     <div class="al-scroll">
     <table class="al-table">
         <thead><tr>
@@ -154,6 +155,7 @@
                     <strong>{{ $o->title }}</strong><br><span class="muted">{{ $o->sku }} · EAN {{ $o->ean ?: 'brak' }}</span>
                     @php($cand = collect($o->candidates ?? [])->firstWhere('id', $o->product_id))
                     @if($cand)<br><span class="muted">W katalogu Allegro: {{ $cand['name'] }}{{ $cand['category'] ? ' ('.$cand['category'].')' : '' }}</span>@endif
+                    @if(! $o->product_id && isset($o->product_data['category']))<br><span class="muted">Nowy produkt na Allegro ({{ $o->product_data['category'] }})</span>@endif
                 </td>
                 <td class="num-mono">{{ $zl($o->shop_price) }}<br><span class="muted">{{ $o->shop_stock }} szt.</span></td>
                 <td class="num-mono"><strong>{{ $zl($prices[$o->id]) }}</strong><br><span class="muted">{{ $stocks[$o->id] }} szt.</span></td>
@@ -187,6 +189,8 @@
 <h2 id="automat">4. Automat</h2>
 <div class="panel">
     <form method="POST" action="{{ route('allegro.automation') }}">@csrf
+        <label class="toggle"><input type="checkbox" name="auto_enabled" value="1" @checked($s->auto_enabled)> Sam wystawiaj produkty dodane do listy, od razu publicznie</label>
+        <p class="muted" style="margin-top:0">Panel dopasowuje produkt z katalogu Allegro albo zakłada nowy, uzupełnia parametry z opisu w sklepie i pomija zdjęcia z napisami. Produkty bez towaru czekają na dostawę, a gdy czegoś brakuje albo katalog się nie zgadza, powód jest przy produkcie.</p>
         <label class="toggle"><input type="checkbox" name="sync_enabled" value="1" @checked($s->sync_enabled)> Co 15 minut wysyłaj na Allegro zmienione stany i ceny ze sklepu</label>
         <label class="toggle"><input type="checkbox" name="orders_enabled" value="1" @checked($s->orders_enabled)> Co 15 minut przenoś nowe zamówienia z Allegro do Shopify (z tagiem „allegro”)</label>
         <button class="btn">Zapisz</button>

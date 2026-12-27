@@ -19,6 +19,18 @@ class AllegroTest extends TestCase
 
     private const CHECKOUT = '29738e61-7f6a-11e8-ac45-09db60ede9d6';
 
+    private const PARAMETERS = [
+        ['id' => '11323', 'name' => 'Stan', 'type' => 'dictionary', 'required' => true, 'dictionary' => [['id' => '11323_1', 'value' => 'Nowy']]],
+        ['id' => '1', 'name' => 'EAN (GTIN)', 'type' => 'string', 'requiredForProduct' => true, 'options' => ['describesProduct' => true, 'isGTIN' => true]],
+        ['id' => '2', 'name' => 'Marka', 'type' => 'dictionary', 'requiredForProduct' => true, 'options' => ['describesProduct' => true, 'customValuesEnabled' => true, 'ambiguousValueId' => '2_x'],
+            'dictionary' => [['id' => '2_x', 'value' => 'inna']]],
+        ['id' => '3', 'name' => 'Kolor', 'type' => 'dictionary', 'requiredForProduct' => true, 'options' => ['describesProduct' => true], 'dictionary' => [['id' => '3_1', 'value' => 'czarny'], ['id' => '3_2', 'value' => 'biały']]],
+        ['id' => '4', 'name' => 'Szerokość', 'type' => 'float', 'unit' => 'cm', 'required' => true, 'requiredForProduct' => true, 'options' => ['describesProduct' => true], 'restrictions' => ['min' => 0, 'max' => 1000, 'precision' => 2]],
+        ['id' => '5', 'name' => 'Waga', 'type' => 'float', 'unit' => 'kg', 'options' => ['describesProduct' => true]],
+    ];
+
+    private array $known = [];
+
     /** Stan udawanego Allegro i Shopify */
     private array $offer = ['id' => '777', 'publication' => ['status' => 'ACTIVE'], 'validation' => ['errors' => []]];
 
@@ -42,13 +54,34 @@ class AllegroTest extends TestCase
 
     private ?\Closure $onOrderCreate = null;
 
+    private ?\Closure $onOfferCreate = null;
+
+    /** Odpowiedzi AI: fragment polecenia => odpowiedź */
+    private array $ai = [];
+
+    private array $media = ['https://cdn.shopify.com/a.jpg'];
+
+    private string $html = '<p>Stalowy wieszak.</p><p>NELHOME.pl poleca</p>';
+
     protected function setUp(): void
     {
         parent::setUp();
         config(['neltools.shopify.shop_domain' => 'test.myshopify.com', 'neltools.shopify.admin_access_token' => 'shpat_test',
-            'neltools.shopify.client_id' => null, 'neltools.shopify.enable_writes' => true]);
+            'neltools.shopify.client_id' => null, 'neltools.openai.api_key' => null, 'neltools.shopify.enable_writes' => true]);
         Http::preventStrayRequests();
-        Http::fake(['api.allegro.pl/*' => $this->allegro(...), 'test.myshopify.com/*' => $this->shopify(...)]);
+        Http::fake(['api.allegro.pl/*' => $this->allegro(...), 'test.myshopify.com/*' => $this->shopify(...), 'api.openai.com/*' => $this->openai(...)]);
+    }
+
+    private function openai(Request $r)
+    {
+        $this->calls[] = ['AI', $r['messages'][0]['content'], $r['messages'][1]['content']];
+        foreach ($this->ai as $needle => $answer) {
+            if (str_contains($r['messages'][0]['content'], $needle)) {
+                return Http::response(['choices' => [['message' => ['content' => json_encode($answer)]]]]);
+            }
+        }
+
+        return Http::response(['error' => ['message' => 'brak odpowiedzi']], 400);
     }
 
     private function allegro(Request $r)
@@ -72,6 +105,11 @@ class AllegroTest extends TestCase
             $path === '/me' => Http::response(['login' => 'nelhome_pl']),
             $path === '/sale/products' => Http::response(['products' => $this->catalog]),
             $path === '/sale/offers' => Http::response(['offers' => $this->existingOffers]),
+            $path === '/sale/matching-categories' => Http::response(['matchingCategories' => [
+                ['id' => '55', 'name' => 'Wieszaki', 'parent' => ['id' => '5', 'name' => 'Przedpokój', 'parent' => null]]]]),
+            $path === '/sale/categories/55/parameters' => Http::response(['parameters' => self::PARAMETERS]),
+            $path === '/sale/products/prod-9' => Http::response(['id' => 'prod-9'] + $this->known),
+            $r->method() === 'POST' && $path === '/sale/product-offers' && $this->onOfferCreate !== null => ($this->onOfferCreate)($r),
             $r->method() === 'POST' && $path === '/sale/product-offers' => Http::response(
                 ['id' => '777', 'publication' => ['status' => json_decode($r->body(), true)['publication']['status']]], 201),
             str_starts_with($path, '/sale/product-offers/') => Http::response($this->offer),
@@ -95,8 +133,8 @@ class AllegroTest extends TestCase
             str_contains($q, 'tagsAdd') => Http::response(['data' => ['tagsAdd' => ['userErrors' => []]]]),
             str_contains($q, 'productVariants(') => Http::response(['data' => ['productVariants' => ['nodes' => [$node]]]]),
             str_contains($q, 'nodes(ids') => Http::response(['data' => ['nodes' => [$node]]]),
-            str_contains($q, 'descriptionHtml') => Http::response(['data' => ['product' => ['descriptionHtml' => '<p>Stalowy wieszak.</p><p>NELHOME.pl poleca</p>',
-                'media' => ['nodes' => [['preview' => ['image' => ['url' => 'https://cdn.shopify.com/a.jpg']]]]]]]]),
+            str_contains($q, 'descriptionHtml') => Http::response(['data' => ['product' => ['descriptionHtml' => $this->html,
+                'media' => ['nodes' => array_map(fn ($u) => ['preview' => ['image' => ['url' => $u]]], $this->media)]]]]),
             default => Http::response(['data' => []]),
         };
     }
@@ -419,6 +457,132 @@ class AllegroTest extends TestCase
         $s = AllegroSetting::current();
         $this->assertSame(['p-9', null, 'Ostrożnie.'], array_values(array_replace(['producer' => 0, 'person' => 0, 'safety' => 0], $s->gpsrFor('songmics'))));
         $this->assertSame('catalog', $s->content_source);
+    }
+
+    /** Automat włączony, AI odpowiada, produkt czeka na dopasowanie. */
+    private function auto(array $ai = []): AllegroOffer
+    {
+        config(['neltools.openai.api_key' => 'sk-test']);
+        $this->connect(['auto_enabled' => true, 'access_expires_at' => now()->addDays(2)]);
+        $this->html = '<p>Czarny wieszak VASAGLE, wymiary 72 x 33,7 x 183 cm.</p>';
+        $this->ai = $ai + [
+            'Porównujesz' => ['choice' => 1],
+            'krótką polską nazwę' => ['name' => 'wieszak stojący'],
+            'Wybierz jedną kategorię' => ['choice' => 1],
+            'Wypełniasz' => ['values' => ['3' => ['Czarny'], '4' => ['72'], '5' => ['9.5']]],
+            'Sprawdzasz zdjęcia' => ['images' => [['n' => 1, 'text' => '', 'graphics' => false]]],
+        ];
+
+        return $this->listed(['title' => 'Wieszak stojący VASAGLE czarny', 'status' => 'matching', 'allegro_offer_id' => null, 'product_id' => null, 'allegro_status' => null]);
+    }
+
+    public function test_auto_creates_missing_product_and_skips_images_with_text(): void
+    {
+        $this->catalog = [];
+        $this->media = ['https://cdn.shopify.com/a.jpg?v=1', 'https://cdn.shopify.com/b.jpg', 'https://cdn.shopify.com/c.jpg', 'https://cdn.shopify.com/d.jpg'];
+        $o = $this->auto(['Sprawdzasz zdjęcia' => ['images' => [
+            ['n' => 1, 'text' => 'Łatwy montaż', 'graphics' => false], ['n' => 2, 'text' => '72 cm 183cm VASAGLE', 'graphics' => false], ['n' => 3, 'text' => '', 'graphics' => true],
+        ]]]); // zdjęcie 4 bez oceny też odpada
+        $this->run_(false);
+
+        [$body] = $this->sent('POST');
+        $product = $body['productSet'][0]['product'];
+        $this->assertArrayNotHasKey('id', $product);
+        $this->assertSame(['Wieszak stojący VASAGLE czarny', ['id' => '55']], [$product['name'], $product['category']]);
+        $this->assertSame([
+            ['id' => '1', 'values' => ['4066353000001']],
+            ['id' => '2', 'valuesIds' => ['2_x'], 'values' => ['VASAGLE']],
+            ['id' => '3', 'valuesIds' => ['3_1']],
+            ['id' => '4', 'values' => ['72']],
+        ], $product['parameters']); // wagi 9.5 nie ma w opisie, więc jej nie wysyłamy
+        $this->assertSame([['https://cdn.shopify.com/b.jpg'], ['https://cdn.shopify.com/b.jpg']], [$product['images'], $body['images']]);
+        $this->assertSame('ACTIVE', $body['publication']['status']);
+        $this->assertSame(['listed', '777'], [$o->refresh()->status, $o->allegro_offer_id]);
+        $this->admin()->get(route('allegro.index'))->assertOk()->assertSee('Nowy produkt na Allegro (Przedpokój &gt; Wieszaki)', false);
+    }
+
+    public function test_auto_reports_missing_data_instead_of_guessing(): void
+    {
+        $this->catalog = [];
+        $o = $this->auto(['Wypełniasz' => ['values' => ['3' => ['czarny'], '4' => ['80']]]]);
+        $this->run_(false);
+        $this->assertSame([], $this->sent('POST'));
+        $this->assertSame('no_match', $o->refresh()->status);
+        $this->assertStringContainsString('Szerokość', $o->message);
+        $this->assertStringNotContainsString('Kolor', $o->message);
+    }
+
+    public function test_auto_completes_catalog_product_and_holds_wrong_one(): void
+    {
+        $this->catalog = [['id' => 'prod-1', 'name' => 'Wieszak', 'category' => ['id' => '55', 'path' => []],
+            'parameters' => [['id' => '1', 'values' => ['4066353000001']], ['id' => '2', 'valuesLabels' => ['VASAGLE']], ['id' => '3', 'valuesIds' => ['3_1']]]]];
+        $o = $this->auto();
+        $this->run_(false);
+        $this->assertSame(['id' => 'prod-1', 'parameters' => [['id' => '4', 'values' => ['72']]]], $this->sent('POST')[0]['productSet'][0]['product']);
+
+        $o->refresh()->update(['status' => 'matching', 'allegro_offer_id' => null, 'product_id' => null]);
+        $this->ai['Porównujesz'] = ['choice' => 0, 'reason' => 'Inna marka.'];
+        $this->run_(false);
+        $this->run_(false);
+        $this->assertCount(1, $this->sent('POST'));
+        $this->assertSame(['ready', false], [$o->refresh()->status, $o->verified]);
+        $this->assertStringContainsString('Inna marka.', $o->message);
+        $this->admin()->get(route('allegro.index'))->assertSee('Do sprawdzenia');
+    }
+
+    public function test_auto_waits_for_stock_and_then_lists(): void
+    {
+        $this->variant['inventoryQuantity'] = 1;
+        $o = $this->auto();
+        $this->catalog[0]['category']['id'] = '1';
+        $this->run_(false);
+        $this->assertSame([], $this->sent('POST'));
+        $this->assertStringContainsString('Czeka na towar', $o->refresh()->message);
+
+        $this->variant['inventoryQuantity'] = 9;
+        $this->run_();
+        $this->assertCount(1, $this->sent('POST'));
+        $this->assertSame('listed', $o->refresh()->status);
+    }
+
+    public function test_product_known_to_allegro_is_used_instead_of_new_one(): void
+    {
+        $this->catalog = [];
+        $this->known = ['name' => 'Wieszak', 'category' => ['id' => '1', 'path' => []]];
+        $o = $this->auto();
+        $this->onOfferCreate = fn () => Http::response(['errors' => [['code' => 'PARAMETER_MISMATCH', 'message' => 'x', 'metadata' => ['productId' => 'prod-9']]]], 422);
+        $this->run_(false);
+        $this->assertSame(['ready', 'prod-9', true], [$o->refresh()->status, $o->product_id, $o->verified]);
+        $this->onOfferCreate = null;
+        $this->run_(false);
+        $this->assertSame(['id' => 'prod-9'], $this->sent('POST')[1]['productSet'][0]['product']);
+    }
+
+    public function test_ai_failure_never_publishes_and_is_retried_later(): void
+    {
+        $o = $this->auto();
+        $answers = $this->ai;
+        $this->ai = [];
+        $this->run_(false);
+        $this->assertSame('error', $o->refresh()->status);
+        $this->ai = $answers;
+        $this->run_();
+        $this->assertSame([], $this->sent('POST'));
+        $this->travel(7)->hours();
+        $this->run_();
+        $this->run_();
+        $this->assertCount(1, $this->sent('POST'));
+    }
+
+    public function test_enabling_auto_needs_ai_and_rechecks_waiting_products(): void
+    {
+        $this->connect();
+        $o = $this->listed(['status' => 'ready', 'allegro_offer_id' => null, 'allegro_status' => null]);
+        $this->admin()->post(route('allegro.automation'), ['auto_enabled' => 1])->assertSessionHasErrors('allegro');
+        config(['neltools.openai.api_key' => 'sk-test']);
+        $this->admin()->post(route('allegro.automation'), ['auto_enabled' => 1])->assertSessionHasNoErrors();
+        $this->assertTrue(AllegroSetting::current()->auto_enabled);
+        $this->assertSame('matching', $o->refresh()->status);
     }
 
     public function test_panel_requires_login_and_info_page_is_public(): void
