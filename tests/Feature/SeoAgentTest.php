@@ -234,6 +234,18 @@ class SeoAgentTest extends TestCase
         $this->assertSame('Regał z drzwiami i 5 półkami, 80 cm', SeoProposal::firstWhere('handle', 'p-2')->after['title']);
     }
 
+    public function test_good_google_texts_and_needed_dimensions_are_kept(): void
+    {
+        $this->key();
+        $seo = ['title' => 'Gabiony metalowe ocynkowane 10 szt. 100x90x30 cm', 'description' => 'Zestaw 10 koszy gabionowych ze stali ocynkowanej.'];
+        $this->product(1, 'Zestaw 10 koszy gabionowych 100x90x30 cm', '<p>'.str_repeat(self::LONG, 20).'</p>', 900, ['seo' => $seo]);
+        $this->claude = [['alts' => ['Kosz gabionowy z siatki']]];
+
+        $this->assertSame([], app(SeoAgent::class)->run(true));
+        $this->assertSame(['alt'], array_keys(SeoItem::firstWhere('handle', 'p-1')->issues));
+        $this->assertSame(['alts'], array_keys(SeoProposal::sole()->after));
+    }
+
     public function test_approve_writes_edited_text_and_revert_restores_it(): void
     {
         $p = $this->proposal();
