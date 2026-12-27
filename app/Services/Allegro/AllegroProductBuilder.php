@@ -88,12 +88,15 @@ class AllegroProductBuilder
                 $add("Zdjęcie produktu {$n} z katalogu", $p['images'][0]['url']);
             }
         }
-        $system = 'Porównujesz produkt ze sklepu z produktami z katalogu Allegro o tym samym kodzie EAN. '
-            .'Wskaż ten, który opisuje dokładnie ten sam towar. Vasagle, Songmics i Feandrea to marki jednego producenta, więc różnica między nimi jest w porządku. Odrzuć produkt, jeśli ma markę innej firmy, wyraźnie inny kolor, inny rodzaj towaru, wymiary różniące się o więcej niż 5% (kolejność wymiarów nie ma znaczenia) '
-            .'albo leży w kategorii, w której klient nie szukałby takiego towaru. Brak informacji w katalogu nie jest powodem do odrzucenia. '
-            .'Drobne różnice w nazwie, zapisie wymiarów i ujęciu zdjęcia są w porządku. '
+        $system = 'Porównujesz produkt ze sklepu z produktami, które Allegro wskazało dla naszego kodu EAN, więc zwykle to ten sam towar. '
+            .'Wskaż produkt, który go opisuje. Najmocniejszy dowód to ten sam kod producenta albo ten sam przedmiot na zdjęciu. '
+            .'Vasagle, Songmics i Feandrea to marki jednego producenta. '
+            .'NIE są powodem do odrzucenia: inaczej nazwany kolor (np. dąb zamiast brązowego), gdy zdjęcie pokazuje to samo, marka „bez marki” lub jej brak, '
+            .'ogólna nazwa, zamieniona szerokość z głębokością, wymiary z opakowania, brakujące dane, drobne różnice w wymiarach i ujęciu zdjęcia. '
+            .'Odrzuć produkt tylko wtedy, gdy ma markę innej firmy, na zdjęciu jest inny towar lub inny kolor, wymiary są wyraźnie błędne '
+            .'(kupujący dostałby mebel innej wielkości) albo nazwa lub kategoria dotyczy zupełnie innego rodzaju towaru. '
             .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "reason": "przy 0 jedno krótkie zdanie po polsku, co się nie zgadza"}.';
-        $text = $this->facts($o)."\n\nKatalog Allegro:\n".$list;
+        $text = $this->facts($o)."\nKod producenta: {$o->sku}\n\nKatalog Allegro:\n".$list;
         $res = $this->ai->ask($system, $text, $images);
         $choice = (int) ($res['choice'] ?? 0);
 

@@ -527,6 +527,8 @@ class AllegroTest extends TestCase
         $o = $this->auto();
         $this->run_(false);
         $this->assertSame(['id' => 'prod-1', 'parameters' => [['id' => '4', 'values' => ['72']]]], $this->sent('POST')[0]['productSet'][0]['product']);
+        $asked = collect(Http::recorded())->map(fn ($r) => json_encode($r[0]->data(), JSON_UNESCAPED_UNICODE))->first(fn ($b) => str_contains($b, 'Porównujesz'));
+        $this->assertStringContainsString('Kod producenta: '.$o->sku, $asked);
 
         $o->refresh()->update(['status' => 'matching', 'allegro_offer_id' => null, 'product_id' => null]);
         $this->ai['Porównujesz'] = ['choice' => 0, 'reason' => 'Inna marka.'];
