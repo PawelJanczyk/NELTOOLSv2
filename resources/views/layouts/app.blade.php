@@ -104,6 +104,7 @@
                 <a href="{{ route('allegro.index') }}" class="{{ request()->routeIs('allegro.*') ? 'active' : '' }}">Allegro</a>
                 <a href="{{ route('trends.index') }}" class="{{ request()->routeIs('trends.*', 'google.*') ? 'active' : '' }}">Trendy</a>
                 <a href="{{ route('social.index') }}" class="{{ request()->routeIs('social.*') ? 'active' : '' }}">Social</a>
+                <a href="{{ route('seo.index') }}" class="{{ request()->routeIs('seo.*') ? 'active' : '' }}">SEO</a>
                 <a href="{{ route('settings.general') }}" class="{{ request()->routeIs('settings.general', 'settings.channels') ? 'active' : '' }}">Ustawienia</a>
             </nav>
             <form method="POST" action="{{ route('logout') }}">

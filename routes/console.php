@@ -215,3 +215,19 @@ Schedule::command('allegro:sync')
             return false;
         }
     });
+
+// Agent SEO: codzienny audyt i propozycje (od godziny z ustawień, czas polski) albo zlecenie z panelu.
+Schedule::command('seo:run')
+    ->everyMinute()
+    ->name('seo-run')
+    ->withoutOverlapping(120)
+    ->runInBackground()
+    ->when(function (): bool {
+        try {
+            $s = \App\Models\SeoSetting::current();
+
+            return $s->requested_at !== null || \App\Services\Seo\SeoAgent::isDue($s);
+        } catch (\Throwable) {
+            return false;
+        }
+    });
