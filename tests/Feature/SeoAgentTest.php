@@ -108,6 +108,7 @@ class SeoAgentTest extends TestCase
 
         return match (true) {
             str_contains($q, 'product(id:') => Http::response(['data' => ['product' => $this->shop[$v['id']] ?? null]]),
+            str_contains($q, 'products(') && ! str_contains($q, 'published_status:published') => Http::response(['errors' => [['message' => 'Audyt ma czytać tylko opublikowane.']]]),
             str_contains($q, 'products(') => Http::response(['data' => ['products' => $page(array_values($this->shop))]]),
             str_contains($q, 'collections(') => Http::response(['data' => ['collections' => $page($this->collections)]]),
             default => Http::response(['errors' => [['message' => 'Access denied for pages field.', 'extensions' => ['code' => 'ACCESS_DENIED']]]]),
@@ -193,7 +194,7 @@ class SeoAgentTest extends TestCase
             $this->product($id, "Regał nr {$id}", '<p>5 półek, 80 cm</p>', $price);
         }
         $this->product(4, 'Regał nr 4', '', 9000, ['totalInventory' => 0]); // brak na stanie
-        $this->claude = [$this->answer()];
+        $this->claude = [$this->answer(), $this->answer(['title' => 'Regał z 5 półkami, 80 cm']), $this->answer(['title' => 'Regał z półkami, 80 cm'])];
 
         app(SeoAgent::class)->run(true);
         $this->assertSame(['p-2', 'p-3'], SeoProposal::orderBy('id')->pluck('handle')->all());
@@ -220,6 +221,17 @@ class SeoAgentTest extends TestCase
         $this->claude = [$this->answer(['intro' => 'Regał marki vidaXL.'])];
         $this->assertStringContainsString('nazwę hurtowni', app(SeoAgent::class)->run(true)[0]);
         $this->assertSame(0, SeoProposal::count());
+    }
+
+    public function test_twin_products_do_not_get_the_same_new_title(): void
+    {
+        $this->key();
+        $this->product(1, 'Regał czarny 80 x 30 x 180 cm', '<p>Regał ma 5 półek.</p>', 900);
+        $this->product(2, 'Regał czarny 80 x 30 x 180 cm', '<p>Regał ma 5 półek i drzwi.</p>', 800);
+        $this->claude = [$this->answer(), $this->answer(), $this->answer(['title' => 'Regał z drzwiami i 5 półkami, 80 cm'])];
+        $this->assertSame([], app(SeoAgent::class)->run(true));
+        $this->assertCount(3, $this->claudeRequests);
+        $this->assertSame('Regał z drzwiami i 5 półkami, 80 cm', SeoProposal::firstWhere('handle', 'p-2')->after['title']);
     }
 
     public function test_approve_writes_edited_text_and_revert_restores_it(): void

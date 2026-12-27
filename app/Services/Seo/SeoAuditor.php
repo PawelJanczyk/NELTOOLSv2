@@ -305,9 +305,10 @@ class SeoAuditor
         throw new RuntimeException("Sklep ma więcej pozycji ({$root}), niż audytor potrafi sprawdzić.");
     }
 
+    // Tylko to, co widać w sklepie internetowym: w Shopify są setki nieopublikowanych kategorii z importu.
     private const PRODUCTS = <<<'GQL'
     query($after: String) {
-      products(first: 25, after: $after, query: "status:active") {
+      products(first: 25, after: $after, query: "status:active AND published_status:published") {
         pageInfo { hasNextPage endCursor }
         nodes {
           id title handle productType totalInventory descriptionHtml
@@ -321,7 +322,7 @@ class SeoAuditor
 
     private const COLLECTIONS = <<<'GQL'
     query($after: String) {
-      collections(first: 50, after: $after) {
+      collections(first: 50, after: $after, query: "published_status:published") {
         pageInfo { hasNextPage endCursor }
         nodes { id title handle descriptionHtml seo { description } }
       }
