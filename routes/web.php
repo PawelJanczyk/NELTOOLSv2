@@ -8,6 +8,7 @@ use App\Http\Controllers\GoogleController;
 use App\Http\Controllers\PriceApprovalController;
 use App\Http\Controllers\ProductHistoryController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\SeoController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\SocialController;
 use App\Http\Controllers\SyncController;
@@ -117,6 +118,15 @@ Route::middleware('admin')->group(function () {
     Route::post('/social/{post}/zamien', [SocialController::class, 'replace'])->name('social.replace');
     Route::post('/social/{post}/nowa-ramka', [SocialController::class, 'reframe'])->name('social.reframe');
     Route::post('/social/{post}/nowa-tresc', [SocialController::class, 'rewrite'])->name('social.rewrite');
+
+    // Agent SEO: audyt sklepu i propozycje; zapis w Shopify dopiero po zatwierdzeniu
+    Route::get('/seo', [SeoController::class, 'index'])->name('seo.index');
+    Route::post('/seo/sprawdz', [SeoController::class, 'run'])->name('seo.run');
+    Route::get('/seo/postep', [SeoController::class, 'status'])->name('seo.status');
+    Route::post('/seo/ustawienia', [SeoController::class, 'saveSettings'])->name('seo.settings');
+    Route::post('/seo/{proposal}/zatwierdz', [SeoController::class, 'approve'])->name('seo.approve');
+    Route::post('/seo/{proposal}/odrzuc', [SeoController::class, 'reject'])->name('seo.reject');
+    Route::post('/seo/{proposal}/cofnij', [SeoController::class, 'revert'])->name('seo.revert');
 
     // Allegro — oferty z produktów sklepu, stany i ceny, zamówienia do Shopify
     Route::get('/allegro', [AllegroController::class, 'index'])->name('allegro.index');
