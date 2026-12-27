@@ -6,6 +6,7 @@ use App\Models\AllegroOffer;
 use App\Models\SyncProduct;
 use App\Models\SyncSetting;
 use App\Services\ShopifyClient;
+use Throwable;
 
 /**
  * Przygotowuje dane produktu dla Allegro z danych sklepu, z pomocą AI.
@@ -23,7 +24,7 @@ class AllegroProductBuilder
     private const MAX_IMAGES = 16;
 
     /** Słowa, które Allegro dopuszcza na zdjęciach obok liczb: jednostki i marki. */
-    private const IMAGE_WORDS = '/\b(vasagle|songmics|home|feandrea|vidaxl|mm|cm|kg|lbs?|inch(es)?|max|min|ce|fsc|gs|t[uü]v|x|l|m|g|w|v)\b/iu';
+    private const IMAGE_WORDS = '/\b(vasagle|songmics|by|home|feandrea|vidaxl|mm|cm|kg|lbs?|inch(es)?|max|min|ce|fsc|gs|t[uü]v|x|l|m|g|w|v)\b/iu';
 
     /** @var array<string, array> parametry kategorii pobrane w tym przebiegu */
     private array $parameters = [];
@@ -68,8 +69,15 @@ class AllegroProductBuilder
     public function pickFromCatalog(AllegroOffer $o, array $products): array
     {
         $images = [];
+        $add = function (string $label, string $url) use (&$images): void {
+            try {
+                $images[$label] = $this->ai->image($url);
+            } catch (Throwable) {
+                // porównujemy bez tego zdjęcia
+            }
+        };
         if ($shop = $this->shopContent($o)['images'][0] ?? $o->image) {
-            $images['Zdjęcie z naszego sklepu'] = self::small($shop);
+            $add('Zdjęcie z naszego sklepu', self::small($shop));
         }
         $list = '';
         foreach (array_values($products) as $i => $p) {
@@ -77,11 +85,11 @@ class AllegroProductBuilder
             $params = collect($p['parameters'] ?? [])->map(fn ($x) => ($x['name'] ?? '').': '.implode(', ', (array) ($x['valuesLabels'] ?? $x['values'] ?? [])).($x['unit'] ?? ''))->implode('; ');
             $list .= "{$n}. {$p['name']} | kategoria: ".implode(' > ', array_column($p['category']['path'] ?? [], 'name'))." | {$params}\n";
             if ($i < 5 && ! empty($p['images'][0]['url'])) {
-                $images["Zdjęcie produktu {$n} z katalogu"] = $p['images'][0]['url'];
+                $add("Zdjęcie produktu {$n} z katalogu", $p['images'][0]['url']);
             }
         }
         $system = 'Porównujesz produkt ze sklepu z produktami z katalogu Allegro o tym samym kodzie EAN. '
-            .'Wskaż ten, który opisuje dokładnie ten sam towar. Odrzuć produkt, jeśli ma inną markę niż nasza, wyraźnie inny kolor, inny rodzaj towaru, inne wymiary '
+            .'Wskaż ten, który opisuje dokładnie ten sam towar. Vasagle, Songmics i Feandrea to marki jednego producenta, więc różnica między nimi jest w porządku. Odrzuć produkt, jeśli ma markę innej firmy, wyraźnie inny kolor, inny rodzaj towaru, wymiary różniące się o więcej niż 5% (kolejność wymiarów nie ma znaczenia) '
             .'albo leży w kategorii, w której klient nie szukałby takiego towaru. Brak informacji w katalogu nie jest powodem do odrzucenia. '
             .'Drobne różnice w nazwie, zapisie wymiarów i ujęciu zdjęcia są w porządku. '
             .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "reason": "przy 0 jedno krótkie zdanie po polsku, co się nie zgadza"}.';
@@ -144,23 +152,18 @@ class AllegroProductBuilder
         if ($urls === []) {
             return [];
         }
-        $images = [];
-        foreach (array_values($urls) as $i => $url) {
-            $images['Zdjęcie '.($i + 1)] = self::small($url, 1000);
-        }
-        $res = $this->ai->ask(
-            'Sprawdzasz zdjęcia produktu przed wystawieniem na Allegro, które odrzuca zdjęcia z dodanymi napisami, hasłami, ramkami i ikonami reklamowymi. '
-            .'Dla każdego zdjęcia przepisz cały widoczny tekst (także mały i w obcym języku) i oceń, czy zdjęcie zawiera dodaną grafikę reklamową: hasło, nagłówek, plakietkę, ikonę z podpisem. '
-            .'Same linie wymiarowe z liczbami oraz logo marki nie są grafiką reklamową. Tekstu na przedmiotach stojących w tle (np. grzbiety książek) nie przepisuj. '
-            .'Zwróć wyłącznie JSON: {"images": [{"n": numer zdjęcia, "text": "przepisany tekst albo pusty", "graphics": true/false}]} z wpisem dla każdego zdjęcia.',
-            'Liczba zdjęć: '.count($urls).'.', $images);
-        $verdicts = collect($res['images'] ?? [])->keyBy(fn ($r) => (int) ($r['n'] ?? 0));
-
+        // każde zdjęcie osobno: przy kilku naraz AI myli, na którym jest napis
         $clean = [];
-        foreach (array_values($urls) as $i => $url) {
-            $v = $verdicts[$i + 1] ?? null;
-            // brak oceny traktujemy jak zdjęcie z napisem: lepiej wysłać mniej zdjęć niż stracić ofertę
-            if ($v !== null && ($v['graphics'] ?? true) === false && self::isAllowedText((string) ($v['text'] ?? ''))) {
+        foreach ($urls as $url) {
+            $res = $this->ai->ask(
+                'Sprawdzasz zdjęcie produktu przed wystawieniem na Allegro, które odrzuca zdjęcia z napisami i grafiką dodaną w programie graficznym. '
+                .'Przepisz tylko tekst nałożony na zdjęcie (nagłówki, hasła, podpisy, wymiary, logo). Pomiń tekst, który jest częścią sfotografowanych przedmiotów: '
+                .'na opakowaniach, ekranach, książkach, przyciskach. Oceń też, czy nałożono ikony, plakietki, ramki albo złożono kilka ujęć w jedną planszę. '
+                .'Linie wymiarowe z liczbami i samo logo marki nie są ikonami. '
+                .'Zwróć wyłącznie JSON: {"overlay_text": "tekst albo pusty", "icons": true/false}.',
+                'Sprawdź to zdjęcie.', ['Zdjęcie' => $this->ai->image(self::small($url, 1000))]);
+            // niepełna ocena liczy się jak napis: lepiej wysłać mniej zdjęć niż stracić ofertę
+            if (($res['icons'] ?? true) === false && self::isAllowedText((string) ($res['overlay_text'] ?? 'brak oceny'))) {
                 $clean[] = $url;
             }
         }
@@ -221,6 +224,7 @@ class AllegroProductBuilder
                 (bool) ($p['options']['isGTIN'] ?? false) || str_starts_with($name, 'ean') => $o->ean,
                 $name === 'marka' => $this->brand($o),
                 $name === 'kod producenta' => $o->sku,
+                $name === 'kolekcja' && self::isRequired($p) => 'brak', // nasi producenci nie podają kolekcji
                 default => false,
             };
             if ($own === false) {
@@ -234,6 +238,7 @@ class AllegroProductBuilder
             $answers = $this->ai->ask(
                 'Wypełniasz parametry produktu na Allegro wyłącznie na podstawie podanych danych. Nie zgaduj: gdy danych nie ma wprost w tekście, zwróć null. '
                 .'Przy parametrze z listą wybierz wartości dokładnie tak, jak są zapisane na liście (kolor i materiał dopasuj do najbliższej pozycji). '
+                .'Gdy parametr jest wymagany, a na liście jest pozycja typu „inny” lub „nie dotyczy”, użyj jej, jeśli żadna inna nie pasuje. '
                 .'Liczby podawaj bez jednostki, przeliczone na jednostkę parametru, z kropką dziesiętną. Szerokość, głębokość i wysokość dotyczą całego złożonego produktu. '
                 .'Zwróć wyłącznie JSON: {"values": {"id parametru": ["wartość"] albo null}}.',
                 $source."\n\nParametry:\n".implode("\n", array_map(self::describe(...), $ask)))['values'] ?? [];
