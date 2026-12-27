@@ -99,9 +99,12 @@ class SeoEditor
         $fields = array_filter([
             'title' => $has('tytul_') ? 'nowy tytuł produktu' : null,
             'intro' => $has('opis_') ? 'wstęp do opisu produktu' : null,
-            'seo_title' => 'tytuł w wynikach Google',
-            'seo_description' => 'opis w wynikach Google',
+            'seo_title' => $this->keeps('seo_title', $p['seo_title']) ? null : 'tytuł w wynikach Google',
+            'seo_description' => $this->keeps('seo_description', $p['seo_description']) ? null : 'opis w wynikach Google',
         ]);
+        if ($fields === [] && $altIds === []) {
+            return null;
+        }
         $properties = array_map(fn ($d) => ['type' => 'string', 'description' => $d], $fields);
         if ($altIds !== []) {
             $properties['alts'] = ['type' => 'array', 'items' => ['type' => 'string'],
@@ -195,6 +198,12 @@ class SeoEditor
         return $out;
     }
 
+    /** Dobrego tekstu do Google nie zastępujemy: nowa wersja mogłaby zgubić to, na co produkt już się pokazuje. */
+    private function keeps(string $field, ?string $text): bool
+    {
+        return trim((string) $text) !== '' && $this->problems([$field => trim((string) $text)]) === [];
+    }
+
     /** Bliźniacze produkty nie mogą dostać tego samego nowego tytułu. */
     private function titleTaken(string $title, string $productId): bool
     {
@@ -250,6 +259,8 @@ do opisu wyglądu, nie do zgadywania materiału lub wymiarów. Gdy zdjęcie nie 
 Napisz tylko pola wymienione w „do_napisania”:
 - title: najpierw to, czego szuka klient (rodzaj produktu i najważniejsza cecha), potem kolor, wyposażenie i szerokość.
   Najwyżej 110 znaków, najlepiej 50–80. Zamiast trzech wymiarów podaj sam najważniejszy.
+  Wyjątek: jeśli klient wybiera produkt po dokładnym rozmiarze (gabiony, plandeki, pokrowce, maty, blaty, skrzynie),
+  zostaw pełny wymiar w title i seo_title.
   Przykład: „Toaletka z oświetleniem LED, czarna, 100x40x120 cm” → „Toaletka z lustrem LED, czarna, 100 cm”.
 - intro: wstęp, który stanie nad obecnym opisem. 2 krótkie akapity (razem 400–700 znaków) i 3–5 punktów, każdy w nowym
   wierszu od „- ”. Napisz, do jakiego wnętrza i zastosowania pasuje produkt i co wynika z jego cech dla użytkownika.

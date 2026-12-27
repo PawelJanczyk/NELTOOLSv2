@@ -48,6 +48,9 @@ class SeoAuditor
         'google_opis' => 1, 'alt' => 1, 'link' => 0,
     ];
 
+    /** Produkty kupowane po dokładnym rozmiarze: tu trzy wymiary w tytule są potrzebne. */
+    private const BY_SIZE = '/\b(gabion|plandek|pokrow|mat[aęy]\b|blat\b|blaty\b)/iu';
+
     private const MAX_PAGES = 600;
 
     private const MAKERS = '/\b(vasagle|songmics|songmicshome|feandrea)\b/iu';
@@ -203,7 +206,8 @@ class SeoAuditor
         } elseif ($titleLength > self::MAX_TITLE) {
             $issues['tytul_dlugi'] = $titleLength.' znaków';
         }
-        if (preg_match('/\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?\s*[x×]\s*\d+/iu', $title)) {
+        if (preg_match('/\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?\s*[x×]\s*\d+/iu', $title)
+            && ! preg_match(self::BY_SIZE, $title)) {
             $issues['tytul_wymiary'] = '';
         }
         if (trim((string) ($n['seo']['description'] ?? '')) === '') {
