@@ -8,6 +8,7 @@ use App\Models\AllegroSetting;
 use App\Services\Allegro\AllegroClient;
 use App\Services\Allegro\AllegroOfferService;
 use App\Services\Allegro\AllegroProductBuilder;
+use App\Services\Allegro\AllegroShopBrowser;
 use App\Services\PriceCalculator;
 use App\Services\ShopifyClient;
 use Illuminate\Http\RedirectResponse;
@@ -184,6 +185,84 @@ class AllegroController extends Controller
         $back = $this->back('produkty')->with('status', 'Dodano lub odświeżono: '.count($r['added']).'. Panel szuka ich teraz w katalogu Allegro (do minuty).');
 
         return $r['missing'] === [] ? $back : $back->withErrors(['skus' => 'Nie ma w sklepie: '.implode(', ', $r['missing'])]);
+    }
+
+    /** Wybór produktów ze sklepu: kategorie, szukanie, zdjęcia. */
+    public function browse(Request $request, AllegroShopBrowser $browser, AllegroOfferService $service): View
+    {
+        $f = $request->validate([
+            'category' => ['nullable', 'regex:/^\d+$/'],
+            'q' => ['nullable', 'string', 'max:100'],
+            'sort' => ['nullable', Rule::in(array_keys(AllegroShopBrowser::SORT))],
+            'after' => ['nullable', 'string', 'max:1000'],
+            'before' => ['nullable', 'string', 'max:1000'],
+        ]);
+        $s = AllegroSetting::current();
+        // domyślnie tylko dostępne; odznaczone pole wysyła 0
+        $f['in_stock'] = $request->boolean('in_stock', true);
+        $categories = $page = [];
+        $error = null;
+        try {
+            $categories = $browser->categories();
+            $page = $browser->products($f, $s->stock_reserve);
+        } catch (Throwable $e) {
+            $error = 'Nie udało się pobrać produktów ze sklepu: '.$e->getMessage();
+        }
+        $items = $page['items'] ?? [];
+        foreach ($items as &$i) {
+            $i['allegro_price'] = $service->price(new AllegroOffer(['shop_price' => $i['price']]), $s);
+        }
+        unset($i);
+
+        return view('allegro.browse', [
+            's' => $s, 'f' => $f, 'categories' => $categories, 'items' => $items, 'error' => $error,
+            'prev' => $page['prev'] ?? null, 'next' => $page['next'] ?? null,
+            'onList' => AllegroOffer::whereIn('sku', array_column($items, 'sku'))->pluck('sku')->map(fn ($sku) => mb_strtolower($sku))->flip(),
+        ]);
+    }
+
+    /** Strona zatrzymanego produktu: co jest nie tak i co można z tym zrobić. */
+    public function fix(AllegroOffer $offer, AllegroProductBuilder $builder, AllegroOfferService $service): View
+    {
+        $images = [];
+        $error = null;
+        try {
+            $images = $builder->shopContent($offer)['images'];
+        } catch (Throwable $e) {
+            $error = 'Nie udało się pobrać zdjęć ze sklepu: '.$e->getMessage();
+        }
+        $s = AllegroSetting::current();
+
+        return view('allegro.fix', ['o' => $offer, 's' => $s, 'images' => $images, 'error' => $error, 'stock' => $service->stock($offer, $s)]);
+    }
+
+    public function saveFix(Request $request, AllegroOffer $offer): RedirectResponse
+    {
+        $data = $request->validate([
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'stock_reserve' => ['nullable', 'integer', 'between:0,1000'],
+            'images' => ['nullable', 'array', 'max:16'],
+            'images.*' => ['string', 'max:1000', 'url:https'],
+            'confirmed_product_id' => ['nullable', Rule::in(array_column($offer->candidates ?? [], 'id'))],
+        ], [], ['notes' => 'dane', 'stock_reserve' => 'zapas', 'images' => 'zdjęcia', 'confirmed_product_id' => 'produkt z katalogu']);
+        $offer->fill(['stock_reserve' => $data['stock_reserve'] ?? null]);
+        if ($offer->allegro_offer_id) {
+            $offer->save();
+
+            return $this->back('produkty')->with('status', "Zapisano: {$offer->sku}. Nowy stan trafi na Allegro przy najbliższej aktualizacji.");
+        }
+        $offer->fill([
+            'notes' => trim((string) ($data['notes'] ?? '')) ?: null,
+            'images' => $data['images'] ?? null,
+            'confirmed_product_id' => $data['confirmed_product_id'] ?? null,
+        ]);
+        if ($offer->status !== 'queued') {
+            $offer->fill(['status' => 'matching', 'message' => null]);
+        }
+        $offer->save();
+
+        return $this->back('produkty')->with('status', "Zapisano: {$offer->sku}. Panel sprawdza go jeszcze raz (do kilku minut)"
+            .(AllegroSetting::current()->auto_enabled ? ' i sam wystawi, jeśli niczego nie zabraknie.' : '.'));
     }
 
     public function updateProduct(Request $request, AllegroOffer $offer): RedirectResponse

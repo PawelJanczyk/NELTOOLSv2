@@ -16,6 +16,8 @@ class AllegroOffer extends Model
         'candidates' => 'array',
         'product_data' => 'array',
         'verified' => 'boolean',
+        'images' => 'array',
+        'stock_reserve' => 'integer',
         'sent_price' => 'float',
         'sent_stock' => 'integer',
         'checked_at' => 'datetime',
@@ -31,6 +33,19 @@ class AllegroOffer extends Model
     public function canBeListed(): bool
     {
         return $this->product_id !== null || isset($this->product_data['product']['name']);
+    }
+
+    /** Do czego należy na liście w panelu: live | wait | fix | busy. */
+    public function group(int $stock): string
+    {
+        return match (true) {
+            $this->isLive() => 'live',
+            $this->allegro_status === 'ENDED' && $this->ended_by === 'EMPTY_STOCK' => 'wait',
+            in_array($this->status, ['no_match', 'error'], true), $this->status === 'ready' && $this->verified === false => 'fix',
+            $this->status === 'listed' && $this->message !== null => 'fix',
+            $this->status === 'ready' && $stock < 1 => 'wait',
+            default => 'busy',
+        };
     }
 
     public function offerUrl(): ?string

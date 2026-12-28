@@ -123,11 +123,13 @@
 
 <h2 id="produkty">3. Produkty</h2>
 <div class="panel">
-    <form method="POST" action="{{ route('allegro.products.add') }}">@csrf
-        <label>Dodaj produkty ze sklepu po SKU (oddzielone spacją, przecinkiem lub nową linią)</label>
+    <div class="row-actions"><a class="btn" href="{{ route('allegro.browse') }}">Wybierz produkty ze sklepu</a><span class="muted">Lista ze zdjęciami, z podziałem na kategorie.</span></div>
+    <details style="margin-top:14px" @if(old('skus')) open @endif><summary class="muted" style="cursor:pointer">Albo wklej numery SKU</summary>
+    <form method="POST" action="{{ route('allegro.products.add') }}" style="margin-top:10px">@csrf
+        <label>Numery oddzielone spacją, przecinkiem lub nową linią</label>
         <textarea name="skus" rows="2" placeholder="LBS15BX, HSR429B01" required>{{ old('skus') }}</textarea>
-        <button class="btn" style="margin-top:10px">Dodaj</button>
-    </form>
+        <button class="btn secondary" style="margin-top:10px">Dodaj</button>
+    </form></details>
 </div>
 @if($offers->isNotEmpty())
 <div class="panel">
@@ -140,16 +142,22 @@
         <button class="btn ghost" form="al-bulk" name="action" value="remove">Usuń z listy</button>
     </div>
     <p class="muted">{{ $s->auto_enabled ? 'Automat jest włączony: dodane i sprawdzone produkty wystawia sam. ' : '' }}Szkicu nie widzą kupujący: możesz go obejrzeć i poprawić na Allegro. „Wystaw” publikuje ofertę od razu.</p>
+    @php($groups = $offers->mapWithKeys(fn ($o) => [$o->id => $o->group($stocks[$o->id])]))
+    <div class="pill-filter" id="al-filter">
+        @foreach(['' => 'Wszystkie', 'live' => 'Aktywne', 'fix' => 'Wymagają uwagi', 'wait' => 'Czekają na towar', 'busy' => 'W toku i pozostałe'] as $k => $name)
+            <a href="#produkty" data-group="{{ $k }}" class="{{ $k === '' ? 'active' : '' }}">{{ $name }} ({{ $k === '' ? $offers->count() : $groups->filter(fn ($g) => $g === $k)->count() }})</a>
+        @endforeach
+    </div>
     <div class="al-scroll">
     <table class="al-table">
         <thead><tr>
-            <th><input type="checkbox" onclick="document.querySelectorAll('.al-pick').forEach(c => c.checked = this.checked)" aria-label="Zaznacz wszystkie"></th>
+            <th><input type="checkbox" onclick="document.querySelectorAll('.al-pick').forEach(c => c.checked = this.checked && ! c.closest('tr').hidden)" aria-label="Zaznacz wszystkie"></th>
             <th></th><th>Produkt</th><th>Sklep</th><th>Allegro</th><th>Własny % albo stała cena</th><th>Status</th>
         </tr></thead>
         <tbody>
         @foreach($offers as $o)
             @php([$cls, $txt] = $label($o))
-            <tr>
+            <tr data-group="{{ $groups[$o->id] }}">
                 <td><input type="checkbox" class="al-pick" form="al-bulk" name="ids[]" value="{{ $o->id }}" aria-label="Zaznacz {{ $o->sku }}"></td>
                 <td>@if($o->image)<img src="{{ $o->image }}" alt="" loading="lazy">@endif</td>
                 <td>
@@ -178,6 +186,7 @@
                     <span class="badge {{ $cls }}">{{ $txt }}</span>
                     @if($o->isLive())<br><a href="{{ $o->offerUrl() }}" target="_blank" rel="noopener">zobacz ofertę</a>@endif
                     @if($o->message)<div class="al-msg">{{ $o->message }}</div>@endif
+                    @if($o->status !== 'queued' && in_array($groups[$o->id], ['fix', 'wait'], true))<a class="btn secondary" style="padding:5px 12px;margin-top:6px" href="{{ route('allegro.products.fix', $o) }}">Napraw</a>@endif
                 </td>
             </tr>
         @endforeach
@@ -185,6 +194,16 @@
     </table>
     </div>
 </div>
+<script>
+    document.querySelectorAll('#al-filter a').forEach(a => a.addEventListener('click', e => {
+        e.preventDefault();
+        document.querySelectorAll('#al-filter a').forEach(x => x.classList.toggle('active', x === a));
+        document.querySelectorAll('tr[data-group]').forEach(r => {
+            r.hidden = a.dataset.group !== '' && r.dataset.group !== a.dataset.group;
+            if (r.hidden) r.querySelector('.al-pick').checked = false; // ukryte wiersze nie biorą udziału w akcjach
+        });
+    }));
+</script>
 @endif
 
 <h2 id="automat">4. Automat</h2>
