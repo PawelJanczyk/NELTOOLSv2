@@ -123,7 +123,7 @@
 
 <h2 id="produkty">3. Produkty</h2>
 <div class="panel">
-    <div class="row-actions"><a class="btn" href="{{ route('allegro.browse') }}">Wybierz produkty ze sklepu</a><span class="muted">Lista ze zdjęciami, z podziałem na kategorie.</span></div>
+    <div class="row-actions"><a class="btn" href="{{ route('allegro.browse') }}">Wybierz produkty ze sklepu</a><a class="btn secondary" href="{{ route('allegro.foreign') }}">Sprzedaż za granicą</a><span class="muted">Lista ze zdjęciami, z podziałem na kategorie.</span></div>
     <details style="margin-top:14px" @if(old('skus')) open @endif><summary class="muted" style="cursor:pointer">Albo wklej numery SKU</summary>
     <form method="POST" action="{{ route('allegro.products.add') }}" style="margin-top:10px">@csrf
         <label>Numery oddzielone spacją, przecinkiem lub nową linią</label>

@@ -21,7 +21,7 @@ use Throwable;
 
 class AllegroController extends Controller
 {
-    private const OPTIONS_CACHE = 'neltools:allegro_options';
+    private const OPTIONS_CACHE = 'neltools:allegro_options_v2';
 
     public const HANDLING = ['PT24H' => '24 godziny', 'P2D' => '2 dni', 'P3D' => '3 dni', 'P4D' => '4 dni', 'P5D' => '5 dni', 'P7D' => '7 dni', 'P10D' => '10 dni', 'P14D' => '14 dni'];
 
@@ -227,6 +227,56 @@ class AllegroController extends Controller
         ]);
     }
 
+    /** Sprzedaż za granicą: o krajach decyduje cennik dostawy przypisany do oferty. */
+    public function foreign(Request $request, AllegroClient $client, AllegroOfferService $service): View
+    {
+        if ($request->boolean('odswiez')) {
+            Cache::forget(self::OPTIONS_CACHE);
+        }
+        $s = AllegroSetting::current();
+        $options = $this->options($client, $s);
+        $offers = AllegroOffer::orderBy('title')->get()->sortBy(fn ($o) => $o->shipping_rates_id === null)->values();
+
+        return view('allegro.foreign', [
+            's' => $s, 'offers' => $offers, 'options' => $options, 'rates' => array_diff_key($options['shipping'], [(string) $s->shipping_rates_id => 1]),
+            'prices' => $offers->mapWithKeys(fn ($o) => [$o->id => $service->price($o, $s)]),
+        ]);
+    }
+
+    public function saveForeign(Request $request, AllegroClient $client): RedirectResponse
+    {
+        $s = AllegroSetting::current();
+        $rates = array_map(strval(...), array_keys($this->options($client, $s)['shipping']));
+        $data = $request->validate([
+            'action' => ['required', Rule::in(['on', 'off', 'prices'])],
+            'ids' => ['required_unless:action,prices', 'array', 'max:500'],
+            'ids.*' => ['integer'],
+            'shipping_rates_id' => ['required_if:action,on', 'nullable', Rule::in($rates)],
+            'prices' => ['array'],
+            'prices.*' => ['array:'.implode(',', array_keys(AllegroOffer::MARKETS))],
+            'prices.*.*' => ['nullable', 'numeric', 'between:0.5,10000000'],
+        ], ['ids.required_unless' => 'Zaznacz przynajmniej jeden produkt.', 'shipping_rates_id.*' => 'Wybierz cennik dostawy z krajami.', 'prices.*.*.*' => 'Cena musi być liczbą większą od zera.']);
+        if ($data['action'] === 'off' && ! $s->shipping_rates_id) {
+            return back()->withErrors(['ids' => 'Wybierz najpierw krajowy cennik dostawy w ustawieniach ofert.']);
+        }
+        // wpisane ceny zapisujemy zawsze; puste pole niczego nie zmienia
+        foreach (AllegroOffer::whereIn('id', array_keys($data['prices'] ?? []))->get() as $o) {
+            $new = array_map(floatval(...), array_filter($data['prices'][$o->id], fn ($v) => $v !== null)) + ($o->market_prices ?? []);
+            $o->update(['market_prices' => $new ?: null]);
+        }
+        $done = 0;
+        if ($data['action'] !== 'prices') {
+            $done = AllegroOffer::whereIn('id', $data['ids'])->update($data['action'] === 'on' ? ['shipping_rates_id' => $data['shipping_rates_id']] : ['shipping_rates_id' => null, 'markets' => null]);
+        }
+        $s->update(['requested_at' => now()]);
+
+        return redirect()->route('allegro.foreign')->with('status', match ($data['action']) {
+            'on' => "Za granicę: {$done}. Allegro sprawdzi i przetłumaczy oferty, stan zobaczysz tutaj.",
+            'off' => "Tylko Polska: {$done}. Zmiana trafi na Allegro w ciągu kilku minut.",
+            default => 'Zapisano ceny. Trafią na Allegro w ciągu kilku minut.',
+        });
+    }
+
     /** Wszystkie zatrzymane produkty na jednej stronie, do hurtowego zatwierdzenia. */
     public function review(AllegroProductBuilder $builder): View
     {
@@ -395,7 +445,7 @@ class AllegroController extends Controller
     /** Cenniki, warunki i dane producentów z konta Allegro (pamiętane 10 min). */
     private function options(AllegroClient $client, AllegroSetting $s): array
     {
-        $empty = ['shipping' => [], 'returns' => [], 'warranties' => [], 'producers' => [], 'persons' => [], 'errors' => []];
+        $empty = ['shipping' => [], 'markets' => [], 'returns' => [], 'warranties' => [], 'producers' => [], 'persons' => [], 'errors' => []];
         if (! $s->isConnected()) {
             return $empty;
         }
@@ -413,6 +463,9 @@ class AllegroController extends Controller
             try {
                 foreach ($client->get($path)[$field] ?? [] as $row) {
                     $out[$key][(string) $row['id']] = (string) ($row['name'] ?? $row['id']);
+                    if ($key === 'shipping') { // zagraniczne serwisy, do których dowozi ten cennik
+                        $out['markets'][(string) $row['id']] = array_values(array_intersect(array_keys(AllegroOffer::MARKETS), array_column($row['marketplaces'] ?? [], 'id')));
+                    }
                 }
             } catch (Throwable $e) {
                 $out['errors'][] = $e->getMessage();

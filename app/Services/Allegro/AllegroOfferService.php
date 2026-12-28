@@ -280,7 +280,8 @@ class AllegroOfferService
             }
 
             if ($o->allegro_offer_id) {
-                $res = $this->allegro->patch('/sale/product-offers/'.$o->allegro_offer_id, self::priceBody($price) + self::stockBody($stock)
+                $foreign = $this->foreignBody($o, $s);
+                $res = $this->allegro->patch('/sale/product-offers/'.$o->allegro_offer_id, self::priceBody($price) + self::stockBody($stock) + $foreign
                     + ($active && ! $o->isLive() ? ['publication' => ['status' => 'ACTIVE']] : []));
             } else {
                 if (! $o->canBeListed()) {
@@ -292,7 +293,8 @@ class AllegroOfferService
                 }
                 $o->allegro_offer_id = (string) $res['id'];
             }
-            $o->fill(['status' => 'listed', 'publish_as' => null, 'message' => null, 'sent_price' => $price, 'sent_stock' => $stock]);
+            $o->fill(['status' => 'listed', 'publish_as' => null, 'message' => null, 'sent_price' => $price, 'sent_stock' => $stock,
+                'sent_shipping_rates_id' => $o->shipping_rates_id, 'sent_market_prices' => $o->market_prices]);
             $o->save();
             $this->storeState($o, $res);
         } catch (Throwable $e) {
@@ -307,6 +309,22 @@ class AllegroOfferService
                     }
                 } catch (Throwable) {
                     $o->refresh(); // pokazujemy pierwotny błąd
+                }
+            }
+            // Allegro zna już ten produkt w innej kategorii: przygotowujemy go jeszcze raz w tej wskazanej
+            if ($e instanceof AllegroException && ! $o->allegro_offer_id && ! $o->product_id
+                && preg_match('/zmień kategorię .*? na `([^`]+)` \((\d+)\)/su', $e->getMessage(), $m)
+                && $m[2] !== (string) ($o->product_data['product']['category']['id'] ?? '')) {
+                try {
+                    $o->update(['product_data' => $this->builder->newProduct($o, ['id' => $m[2], 'path' => $m[1]])]); // zostaje w kolejce
+
+                    return;
+                } catch (AllegroDataMissing $missing) {
+                    $o->update(['status' => 'no_match', 'publish_as' => null, 'problem' => 'data', 'message' => self::short($missing)]);
+
+                    return;
+                } catch (Throwable) {
+                    // pokazujemy pierwotny błąd
                 }
             }
             // karta w katalogu nie przyjmuje naszego uzupełnienia parametrów: wystawiamy bez niego
@@ -346,6 +364,7 @@ class AllegroOfferService
                 if ($stock !== $o->sent_stock) {
                     $body += self::stockBody($stock);
                 }
+                $body += $this->foreignBody($o, $s);
                 if ($emptied) {
                     if ($stock < 1 || $stock === $o->sent_stock) {
                         $o->update(['sent_stock' => $stock]);
@@ -359,7 +378,8 @@ class AllegroOfferService
                 $res = $this->allegro->patch('/sale/product-offers/'.$o->allegro_offer_id, $body);
                 $wasLive = $o->isLive();
                 $o->fill(array_filter(['sent_price' => isset($body['sellingMode']) ? $price : null], fn ($v) => $v !== null)
-                    + (isset($body['stock']) ? ['sent_stock' => $stock] : []))->save();
+                    + (isset($body['stock']) ? ['sent_stock' => $stock] : [])
+                    + ['sent_shipping_rates_id' => $o->shipping_rates_id, 'sent_market_prices' => $o->market_prices])->save();
                 $this->storeState($o, $res);
                 $st['price'] += isset($body['sellingMode']) ? 1 : 0;
                 $st['stock'] += isset($body['stock']) ? 1 : 0;
@@ -408,6 +428,13 @@ class AllegroOfferService
     private function storeState(AllegroOffer $o, array $offer): void
     {
         $errors = AllegroClient::messages($offer['validation']['errors'] ?? []);
+        if (isset($offer['additionalMarketplaces'])) {
+            $o->markets = $o->shipping_rates_id === null ? null : array_map(fn ($m) => [
+                'state' => $m['publication']['state'] ?? null,
+                'reasons' => $m['publication']['refusalReasons'] ?? [],
+                'price' => $m['sellingMode']['price'] ?? null,
+            ], $offer['additionalMarketplaces']);
+        }
         $o->update([
             'allegro_status' => $offer['publication']['status'] ?? $o->allegro_status,
             'ended_by' => $offer['publication']['endedBy'] ?? null,
@@ -439,9 +466,9 @@ class AllegroOfferService
             'payments' => ['invoice' => 'VAT'],
             'delivery' => array_filter([
                 'handlingTime' => $s->handling_time,
-                'shippingRates' => $s->shipping_rates_id ? ['id' => $s->shipping_rates_id] : null,
+                'shippingRates' => ($rates = $o->shipping_rates_id ?? $s->shipping_rates_id) ? ['id' => $rates] : null,
             ]),
-        ] + self::priceBody($price) + self::stockBody($stock);
+        ] + self::priceBody($price) + self::stockBody($stock) + self::marketsBody($o->market_prices ?? []);
 
         $after = array_filter([
             'returnPolicy' => $s->return_policy_id ? ['id' => $s->return_policy_id] : null,
@@ -485,6 +512,31 @@ class AllegroOfferService
     private static function plainDashes(string $s): string
     {
         return str_replace(['—', '–'], '-', $s);
+    }
+
+    /** Zmiana cennika dostawy (to on decyduje o krajach) i cen za granicą, jeśli jeszcze nie są na Allegro. */
+    private function foreignBody(AllegroOffer $o, AllegroSetting $s): array
+    {
+        $body = [];
+        if ($o->shipping_rates_id !== $o->sent_shipping_rates_id) {
+            $rates = $o->shipping_rates_id ?? $s->shipping_rates_id
+                ?? throw new RuntimeException('Żeby wycofać ofertę z zagranicy, wybierz najpierw krajowy cennik dostawy w ustawieniach ofert.');
+            $body['delivery'] = ['shippingRates' => ['id' => $rates]];
+        }
+
+        return $body + self::marketsBody(array_filter($o->market_prices ?? [], fn ($p, $m) => ($o->sent_market_prices[$m] ?? null) != $p, ARRAY_FILTER_USE_BOTH));
+    }
+
+    /** @param array<string, float> $prices serwis => cena */
+    private static function marketsBody(array $prices): array
+    {
+        $out = [];
+        foreach ($prices as $market => $price) {
+            $currency = AllegroOffer::MARKETS[$market][1];
+            $out[$market] = ['sellingMode' => ['price' => ['amount' => number_format($price, $currency === 'HUF' ? 0 : 2, '.', ''), 'currency' => $currency]]];
+        }
+
+        return $out === [] ? [] : ['additionalMarketplaces' => $out];
     }
 
     private static function priceBody(float $price): array

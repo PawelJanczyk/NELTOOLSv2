@@ -115,10 +115,12 @@ class AllegroTest extends TestCase
         return match (true) {
             $path === '/me' => Http::response(['login' => 'nelhome_pl']),
             $path === '/sale/products' => Http::response(['products' => $this->catalog]),
+            $path === '/sale/shipping-rates' => Http::response(['shippingRates' => [['id' => 'pl', 'name' => 'Krajowy', 'marketplaces' => [['id' => 'allegro-pl']]],
+                ['id' => 'zagr', 'name' => 'Z Czechami', 'marketplaces' => [['id' => 'allegro-pl'], ['id' => 'allegro-cz'], ['id' => 'allegro-hu']]]]]),
             $path === '/sale/offers' => Http::response(['offers' => $this->existingOffers]),
             $path === '/sale/matching-categories' => Http::response(['matchingCategories' => [
                 ['id' => '55', 'name' => 'Wieszaki', 'parent' => ['id' => '5', 'name' => 'Przedpokój', 'parent' => null]]]]),
-            $path === '/sale/categories/55/parameters' => Http::response(['parameters' => self::PARAMETERS]),
+            in_array($path, ['/sale/categories/55/parameters', '/sale/categories/56/parameters'], true) => Http::response(['parameters' => self::PARAMETERS]),
             $path === '/sale/products/prod-9' => Http::response(['id' => 'prod-9'] + $this->known),
             $r->method() === 'POST' && $path === '/sale/product-offers' && $this->onOfferCreate !== null => ($this->onOfferCreate)($r),
             $r->method() === 'POST' && $path === '/sale/product-offers' => Http::response(
@@ -683,6 +685,74 @@ class AllegroTest extends TestCase
 
         $this->admin()->post(route('allegro.review.save'), ['action' => 'remove', 'ids' => [$d->id]]);
         $this->assertNull($d->fresh());
+    }
+
+    public function test_selected_products_are_sold_abroad_with_own_or_converted_prices(): void
+    {
+        $this->connect(['shipping_rates_id' => 'pl']);
+        $o = $this->listed();
+        $this->listed(['sku' => 'INNY', 'allegro_offer_id' => null, 'allegro_status' => null, 'status' => 'no_match']);
+        $this->offer['additionalMarketplaces'] = ['allegro-cz' => ['publication' => ['state' => 'APPROVED'], 'sellingMode' => ['price' => ['amount' => '1290.00', 'currency' => 'CZK']]],
+            'allegro-hu' => ['publication' => ['state' => 'REFUSED', 'refusalReasons' => [['code' => 'VQR007_CATEGORY_NOT_VISIBLE_IN_NAVIGATION_TREE']]]]];
+
+        $this->admin()->get(route('allegro.foreign'))->assertOk()->assertSee('Z Czechami (Czechy, Węgry)')->assertDontSee('Krajowy (');
+        $this->admin()->post(route('allegro.foreign.save'), ['action' => 'on', 'ids' => [$o->id]])->assertSessionHasErrors('shipping_rates_id');
+        $this->admin()->post(route('allegro.foreign.save'), ['action' => 'on', 'shipping_rates_id' => 'zagr'])->assertSessionHasErrors('ids');
+        $this->admin()->post(route('allegro.foreign.save'), ['action' => 'on', 'ids' => [$o->id], 'shipping_rates_id' => 'zagr'])->assertSessionHasNoErrors();
+        $this->run_(false);
+        $body = $this->sent('PATCH')[0];
+        $this->assertSame('zagr', $body['delivery']['shippingRates']['id']);
+        $this->assertArrayNotHasKey('additionalMarketplaces', $body);
+        $this->admin()->get(route('allegro.foreign'))->assertSee('Widoczna')->assertSee('1290.00 CZK')->assertSee('ta kategoria nie jest dostępna w tym kraju');
+
+        $this->calls = [];
+        $this->run_();
+        $this->assertSame([], $this->sent('PATCH'));
+
+        $this->admin()->post(route('allegro.foreign.save'), ['action' => 'prices', 'prices' => [$o->id => ['allegro-cz' => '1199', 'allegro-hu' => '19990.4']]])->assertSessionHasNoErrors();
+        $this->run_();
+        $this->assertSame([['additionalMarketplaces' => ['allegro-cz' => ['sellingMode' => ['price' => ['amount' => '1199.00', 'currency' => 'CZK']]],
+            'allegro-hu' => ['sellingMode' => ['price' => ['amount' => '19990', 'currency' => 'HUF']]]]]], $this->sent('PATCH'));
+
+        $this->calls = [];
+        $this->admin()->post(route('allegro.foreign.save'), ['action' => 'off', 'ids' => [$o->id], 'prices' => [$o->id => ['allegro-cz' => '']]]);
+        $this->run_();
+        $this->assertSame([['delivery' => ['shippingRates' => ['id' => 'pl']]]], $this->sent('PATCH'));
+        $this->assertNull($o->refresh()->markets);
+        $this->assertEquals(1199, $o->market_prices['allegro-cz']);
+    }
+
+    public function test_foreign_order_is_converted_and_marked(): void
+    {
+        Http::fake(['api.nbp.pl/*' => Http::response(['rates' => [['mid' => 0.1741]]])]);
+        $this->connect(['orders_enabled' => true, 'orders_since' => now()->subDay(), 'vat_percent' => 23]);
+        $this->listed();
+        $this->ready = [$this->form(['marketplace' => ['id' => 'allegro-cz'], 'payment' => ['paidAmount' => ['amount' => '2697.00', 'currency' => 'CZK']],
+            'delivery' => ['address' => ['countryCode' => 'CZ'], 'cost' => ['amount' => '115.00', 'currency' => 'CZK']],
+            'lineItems' => [['price' => ['amount' => '1291.00', 'currency' => 'CZK']]], 'summary' => ['totalToPay' => ['amount' => '2697.00', 'currency' => 'CZK']]])];
+        $this->run_();
+        $order = collect($this->calls)->first(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'orderCreate'))[2]['order'];
+        $this->assertSame('224.76', $order['lineItems'][0]['priceSet']['shopMoney']['amount']);
+        // 2 × 224,76 + 20,02 = 469,54; zapłacone 469,55 różni się tylko zaokrągleniem
+        $this->assertSame('469.54', $order['transactions'][0]['amountSet']['shopMoney']['amount']);
+        $this->assertSame(['allegro', 'allegro-zagranica'], $order['tags']);
+        $this->assertStringContainsString('WYSYŁKA ZA GRANICĘ (CZ)', $order['note']);
+        $this->assertStringContainsString('2697.00 CZK', $order['note']);
+        $this->assertStringNotContainsString('Uwaga: na Allegro', $order['note']);
+        $this->assertEquals(469.55, \App\Models\AllegroOrder::first()->total);
+    }
+
+    public function test_new_product_is_rebuilt_in_category_required_by_allegro(): void
+    {
+        $this->catalog = [];
+        $o = $this->auto();
+        $this->onOfferCreate = fn (Request $r) => json_decode($r->body(), true)['productSet'][0]['product']['category']['id'] === '55'
+            ? Http::response(['errors' => [['userMessage' => 'Produkt już istnieje w Katalogu. Aby wystawić ofertę, zmień kategorię `Wieszaki` (55) na `Szafki na buty` (56).']]], 422)
+            : Http::response(['id' => '777', 'publication' => ['status' => 'ACTIVE']], 201);
+        $this->run_(false);
+        $this->assertSame(['queued', 'Szafki na buty'], [$o->refresh()->status, $o->product_data['category']]);
+        $this->run_(false);
+        $this->assertSame('listed', $o->refresh()->status);
     }
 
     public function test_low_stock_is_waiting_not_error_and_rejected_extra_parameters_are_dropped(): void

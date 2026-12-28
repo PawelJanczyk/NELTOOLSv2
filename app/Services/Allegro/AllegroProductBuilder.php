@@ -143,10 +143,14 @@ class AllegroProductBuilder
         return array_filter(['product' => $productParams ? ['parameters' => $productParams] : null, 'offer' => $offerParams]);
     }
 
-    /** Komplet danych do założenia nowego produktu w katalogu Allegro. */
-    public function newProduct(AllegroOffer $o): array
+    /**
+     * Komplet danych do założenia nowego produktu w katalogu Allegro.
+     *
+     * @param array{id: string, path: string}|null $category narzucona przez Allegro; null = dobiera ją AI
+     */
+    public function newProduct(AllegroOffer $o, ?array $category = null): array
     {
-        $category = $this->pickCategory($o);
+        $category ??= $this->pickCategory($o);
         $params = array_filter($this->categoryParameters($category['id']), fn ($p) => (string) $p['id'] !== self::CONDITION
             && (self::isRequired($p) || (($p['options']['describesProduct'] ?? false) && count($p['dictionary'] ?? []) <= 150)));
         [$productParams, $offerParams] = $this->fill($o, $params);
