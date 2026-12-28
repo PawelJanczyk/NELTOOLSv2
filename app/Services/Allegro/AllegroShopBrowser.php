@@ -73,7 +73,7 @@ class AllegroShopBrowser
     private function fromCategory(array $f, array $words, int $reserve): array
     {
         $id = preg_replace('/\D/', '', $f['category']);
-        $all = collect(Cache::remember('neltools:allegro_category:'.$id, 600, function () use ($id) {
+        $all = collect(Cache::remember('neltools:allegro_category_v2:'.$id, 600, function () use ($id) {
             $items = [];
             $cursor = null;
             do {
@@ -110,7 +110,7 @@ class AllegroShopBrowser
               title createdAt
               featuredMedia { preview { image { url } } }
               supplier: metafield(namespace: "nelhome", key: "supplier") { value }
-              variants(first: 10) { nodes { sku title price inventoryQuantity } }
+              variants(first: 10) { nodes { sku barcode title price inventoryQuantity } }
             }
           }
         }
@@ -122,6 +122,7 @@ class AllegroShopBrowser
                 $variant = (string) ($v['title'] ?? '');
                 $items[] = [
                     'sku' => trim((string) ($v['sku'] ?? '')),
+                    'ean' => preg_replace('/\D/', '', (string) ($v['barcode'] ?? '')),
                     'title' => $p['title'].($variant !== '' && $variant !== 'Default Title' ? ' – '.$variant : ''),
                     'image' => $p['featuredMedia']['preview']['image']['url'] ?? null,
                     'price' => isset($v['price']) ? (float) $v['price'] : null,

@@ -172,13 +172,18 @@ class AllegroController extends Controller
 
     public function addProducts(Request $request, AllegroOfferService $service): RedirectResponse
     {
-        $data = $request->validate(['skus' => ['required', 'string', 'max:10000']], [], ['skus' => 'lista SKU']);
+        $data = $request->validate([
+            'skus' => ['required', 'string', 'max:10000'],
+            // własne ceny z wyboru produktów: SKU => cena; bez wpisu obowiązuje cena ze sklepu + procent
+            'prices' => ['nullable', 'array', 'max:200'],
+            'prices.*' => ['numeric', 'between:1,100000'],
+        ], ['prices.*' => 'Cena na Allegro musi być liczbą od 1 do 100 000 zł.'], ['skus' => 'lista SKU']);
         $skus = array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,;]+/', $data['skus'])))));
         if ($skus === [] || count($skus) > 200) {
             return $this->back('produkty')->withInput()->withErrors(['skus' => 'Wklej od 1 do 200 kodów SKU naraz.']);
         }
         try {
-            $r = $service->addSkus($skus);
+            $r = $service->addSkus($skus, $data['prices'] ?? []);
         } catch (Throwable $e) {
             return $this->back('produkty')->withInput()->withErrors(['skus' => 'Nie udało się pobrać produktów ze sklepu: '.$e->getMessage()]);
         }
@@ -209,15 +214,16 @@ class AllegroController extends Controller
             $error = 'Nie udało się pobrać produktów ze sklepu: '.$e->getMessage();
         }
         $items = $page['items'] ?? [];
+        $onList = AllegroOffer::whereIn('sku', array_column($items, 'sku'))->get()->keyBy(fn ($o) => mb_strtolower($o->sku));
         foreach ($items as &$i) {
-            $i['allegro_price'] = $service->price(new AllegroOffer(['shop_price' => $i['price']]), $s);
+            $i['offer'] = $onList[mb_strtolower($i['sku'])] ?? null;
+            $i['allegro_price'] = $service->price($i['offer'] ?? new AllegroOffer(['shop_price' => $i['price']]), $s);
         }
         unset($i);
 
         return view('allegro.browse', [
             's' => $s, 'f' => $f, 'categories' => $categories, 'items' => $items, 'error' => $error,
             'prev' => $page['prev'] ?? null, 'next' => $page['next'] ?? null,
-            'onList' => AllegroOffer::whereIn('sku', array_column($items, 'sku'))->pluck('sku')->map(fn ($sku) => mb_strtolower($sku))->flip(),
         ]);
     }
 
