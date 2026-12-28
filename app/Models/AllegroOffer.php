@@ -48,6 +48,12 @@ class AllegroOffer extends Model
         };
     }
 
+    /** Oferty innych sprzedawców na Allegro; ich cen API nie udostępnia, więc panel daje tylko odnośnik. */
+    public static function marketUrl(string $phrase, bool $highest = false): string
+    {
+        return 'https://allegro.pl/listing?'.http_build_query(['string' => $phrase, 'order' => $highest ? 'pd' : 'p']);
+    }
+
     public function offerUrl(): ?string
     {
         return $this->allegro_offer_id ? 'https://allegro.pl/oferta/'.$this->allegro_offer_id : null;

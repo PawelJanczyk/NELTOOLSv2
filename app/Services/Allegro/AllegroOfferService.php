@@ -57,10 +57,12 @@ class AllegroOfferService
      * Dodaje produkty ze sklepu do listy Allegro.
      *
      * @param array<int, string> $skus
+     * @param array<string, float|string> $prices  stałe ceny na Allegro (SKU => zł)
      * @return array{added: array<int, string>, missing: array<int, string>}
      */
-    public function addSkus(array $skus): array
+    public function addSkus(array $skus, array $prices = []): array
     {
+        $prices = array_change_key_case($prices);
         $added = [];
         foreach (array_chunk($skus, 20) as $chunk) {
             $q = implode(' OR ', array_map(fn ($sku) => 'sku:"'.str_replace(['\\', '"'], ['\\\\', '\\"'], $sku).'"', $chunk));
@@ -91,6 +93,9 @@ class AllegroOfferService
                     'image' => $v['product']['featuredMedia']['preview']['image']['url'] ?? null,
                     'supplier' => ShopifyClient::normalizeSupplier($v['product']['supplier']['value'] ?? null),
                 ] + self::shopState($v));
+                if (isset($prices[strtolower($sku)])) {
+                    $offer->fixed_price = round((float) $prices[strtolower($sku)], 2);
+                }
                 if (! $offer->exists || in_array($offer->status, ['no_match', 'error'], true) && ! $offer->allegro_offer_id) {
                     $offer->fill(['status' => 'matching', 'message' => null]);
                 }

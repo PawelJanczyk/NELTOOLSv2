@@ -140,7 +140,7 @@ class AllegroTest extends TestCase
                 ['id' => 'gid://shopify/Collection/44', 'title' => 'Wieszaki', 'productsCount' => ['count' => 2]], ['id' => 'gid://shopify/Collection/45', 'title' => 'Pusta', 'productsCount' => ['count' => 0]]]]]]),
             str_contains($q, 'products(') => Http::response(['data' => ['products' => ['pageInfo' => ['hasNextPage' => empty($r['variables']['after']) && empty($r['variables']['before']), 'hasPreviousPage' => false, 'startCursor' => 's1', 'endCursor' => 'e1'], 'nodes' => [
                 ['title' => 'Wieszak na ubrania', 'featuredMedia' => null, 'supplier' => ['value' => 'songmics'], 'variants' => ['nodes' => [['sku' => 'LBS15BX', 'title' => 'Default Title', 'price' => '200.00', 'inventoryQuantity' => 10]]]],
-                ['title' => 'Szafka', 'featuredMedia' => null, 'supplier' => null, 'variants' => ['nodes' => [['sku' => 'SZ-1', 'title' => 'biała', 'price' => '100.00', 'inventoryQuantity' => 4]]]]]]]]),
+                ['title' => 'Szafka', 'featuredMedia' => null, 'supplier' => null, 'variants' => ['nodes' => [['sku' => 'SZ-1', 'barcode' => '590123', 'title' => 'biała', 'price' => '100.00', 'inventoryQuantity' => 4]]]]]]]]),
             str_contains($q, 'productVariants(') => Http::response(['data' => ['productVariants' => ['nodes' => [$node]]]]),
             str_contains($q, 'nodes(ids') => Http::response(['data' => ['nodes' => [$node]]]),
             str_contains($q, 'descriptionHtml') => Http::response(['data' => ['product' => ['descriptionHtml' => $this->html,
@@ -617,7 +617,7 @@ class AllegroTest extends TestCase
     {
         $this->listed();
         $this->admin()->get(route('allegro.browse', ['q' => 'wieszak OR "czarny"', 'sort' => 'stock']))->assertOk()
-            ->assertSee('Wieszaki (2)')->assertDontSee('Pusta (0)')->assertSee('Szafka – biała')->assertSee('110,99 zł')->assertSee('Już na liście')
+            ->assertSee('Wieszaki (2)')->assertDontSee('Pusta (0)')->assertSee('Szafka – biała')->assertSee('value="110.99"', false)->assertSee('Już na liście')
             ->assertSee('value="SZ-1"', false)->assertDontSee('value="LBS15BX"', false)->assertSee('after=e1', false)->assertDontSee('Poprzednia strona');
         $asked = fn () => collect($this->calls)->filter(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'ProductSortKeys'))->pluck(2)->values();
         $vars = $asked()->last();
@@ -635,6 +635,19 @@ class AllegroTest extends TestCase
         $this->admin()->get(route('allegro.browse', ['category' => '44']))->assertSee('Wieszak na ubrania')->assertDontSee('Szafka – biała');
         $this->admin()->get(route('allegro.browse', ['category' => '44', 'in_stock' => 0, 'after' => '30']))->assertSee('Nie ma takich produktów')->assertSee('before=0', false);
         $this->assertCount(2, $asked()); // kolejne widoki z pamięci
+    }
+
+    public function test_own_price_is_set_while_picking_products(): void
+    {
+        $this->connect();
+        $this->admin()->get(route('allegro.browse'))->assertSee('data-default="110.99"', false)->assertSee('https://allegro.pl/listing?string=590123&amp;order=pd', false);
+        $this->admin()->post(route('allegro.products.add'), ['skus' => 'LBS15BX', 'prices' => ['LBS15BX' => 'tanio']])->assertSessionHasErrors('prices.LBS15BX');
+        $this->admin()->post(route('allegro.products.add'), ['skus' => 'LBS15BX', 'prices' => ['LBS15BX' => '189.50']])->assertSessionHasNoErrors();
+        $this->assertSame(189.5, AllegroOffer::sole()->fixed_price);
+        $this->admin()->get(route('allegro.browse'))->assertSee('189,50 zł')->assertSee('#oferta-'.AllegroOffer::sole()->id, false);
+        // ponowne dodanie bez ceny nie kasuje ustalonej
+        $this->admin()->post(route('allegro.products.add'), ['skus' => 'LBS15BX']);
+        $this->assertSame(189.5, AllegroOffer::sole()->fixed_price);
     }
 
     public function test_missing_dimension_is_read_from_photo(): void

@@ -157,7 +157,7 @@
         <tbody>
         @foreach($offers as $o)
             @php([$cls, $txt] = $label($o))
-            <tr data-group="{{ $groups[$o->id] }}">
+            <tr data-group="{{ $groups[$o->id] }}" id="oferta-{{ $o->id }}" style="scroll-margin-top:70px">
                 <td><input type="checkbox" class="al-pick" form="al-bulk" name="ids[]" value="{{ $o->id }}" aria-label="Zaznacz {{ $o->sku }}"></td>
                 <td>@if($o->image)<img src="{{ $o->image }}" alt="" loading="lazy">@endif</td>
                 <td>
@@ -167,7 +167,7 @@
                     @if(! $o->product_id && isset($o->product_data['category']))<br><span class="muted">Nowy produkt na Allegro ({{ $o->product_data['category'] }})</span>@endif
                 </td>
                 <td class="num-mono">{{ $zl($o->shop_price) }}<br><span class="muted">{{ $o->shop_stock }} szt.</span></td>
-                <td class="num-mono"><strong>{{ $zl($prices[$o->id]) }}</strong><br><span class="muted">{{ $stocks[$o->id] }} szt.</span></td>
+                <td class="num-mono"><strong>{{ $zl($prices[$o->id]) }}</strong><br><span class="muted">{{ $stocks[$o->id] }} szt.</span><br><a href="{{ \App\Models\AllegroOffer::marketUrl($o->ean ?: $o->sku) }}" target="_blank" rel="noopener noreferrer">ceny innych</a></td>
                 <td>
                     <form method="POST" action="{{ route('allegro.products.update', $o) }}">@csrf
                         <div class="row-actions" style="flex-wrap:nowrap">
