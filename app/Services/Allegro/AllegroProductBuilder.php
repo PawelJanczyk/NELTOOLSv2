@@ -88,12 +88,15 @@ class AllegroProductBuilder
                 $add("Zdjęcie produktu {$n} z katalogu", $p['images'][0]['url']);
             }
         }
-        $system = 'Porównujesz produkt ze sklepu z produktami z katalogu Allegro o tym samym kodzie EAN. '
-            .'Wskaż ten, który opisuje dokładnie ten sam towar. Vasagle, Songmics i Feandrea to marki jednego producenta, więc różnica między nimi jest w porządku. Odrzuć produkt, jeśli ma markę innej firmy, wyraźnie inny kolor, inny rodzaj towaru, wymiary różniące się o więcej niż 5% (kolejność wymiarów nie ma znaczenia) '
-            .'albo leży w kategorii, w której klient nie szukałby takiego towaru. Brak informacji w katalogu nie jest powodem do odrzucenia. '
-            .'Drobne różnice w nazwie, zapisie wymiarów i ujęciu zdjęcia są w porządku. '
+        $system = 'Porównujesz produkt ze sklepu z produktami, które Allegro wskazało dla naszego kodu EAN, więc zwykle to ten sam towar. '
+            .'Wskaż produkt, który go opisuje. Najmocniejszy dowód to ten sam kod producenta albo ten sam przedmiot na zdjęciu. '
+            .'Vasagle, Songmics i Feandrea to marki jednego producenta. '
+            .'NIE są powodem do odrzucenia: inaczej nazwany kolor (np. dąb zamiast brązowego), gdy zdjęcie pokazuje to samo, marka „bez marki” lub jej brak, '
+            .'ogólna nazwa, zamieniona szerokość z głębokością, wymiary z opakowania, brakujące dane, drobne różnice w wymiarach i ujęciu zdjęcia. '
+            .'Odrzuć produkt tylko wtedy, gdy ma markę innej firmy, na zdjęciu jest inny towar lub inny kolor, wymiary są wyraźnie błędne '
+            .'(kupujący dostałby mebel innej wielkości) albo nazwa lub kategoria dotyczy zupełnie innego rodzaju towaru. '
             .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "reason": "przy 0 jedno krótkie zdanie po polsku, co się nie zgadza"}.';
-        $text = $this->facts($o)."\n\nKatalog Allegro:\n".$list;
+        $text = $this->facts($o)."\nKod producenta: {$o->sku}\n\nKatalog Allegro:\n".$list;
         $res = $this->ai->ask($system, $text, $images);
         $choice = (int) ($res['choice'] ?? 0);
 
@@ -168,7 +171,7 @@ class AllegroProductBuilder
             }
         }
         if ($clean === []) {
-            throw new AllegroDataMissing('Na wszystkich zdjęciach w sklepie są napisy, a Allegro takie odrzuca. Dodaj w sklepie przynajmniej jedno zdjęcie bez napisów.');
+            throw new AllegroDataMissing('Na wszystkich zdjęciach w sklepie są napisy, a Allegro takie odrzuca. Kliknij „Napraw” i wybierz zdjęcia sam albo dodaj w sklepie zdjęcie bez napisów.');
         }
 
         return $clean;
@@ -235,19 +238,11 @@ class AllegroProductBuilder
         }
         if ($ask !== []) {
             $source = $this->facts($o);
-            $answers = $this->ai->ask(
-                'Wypełniasz parametry produktu na Allegro wyłącznie na podstawie podanych danych. Nie zgaduj: gdy danych nie ma wprost w tekście, zwróć null. '
-                .'Przy parametrze z listą wybierz wartości dokładnie tak, jak są zapisane na liście (kolor i materiał dopasuj do najbliższej pozycji). '
-                .'Gdy parametr jest wymagany, a na liście jest pozycja typu „inny” lub „nie dotyczy”, użyj jej, jeśli żadna inna nie pasuje. '
-                .'Liczby podawaj bez jednostki, przeliczone na jednostkę parametru, z kropką dziesiętną. Szerokość, głębokość i wysokość dotyczą całego złożonego produktu. '
-                .'Zwróć wyłącznie JSON: {"values": {"id parametru": ["wartość"] albo null}}.',
-                $source."\n\nParametry:\n".implode("\n", array_map(self::describe(...), $ask)))['values'] ?? [];
-            foreach ($ask as $id => $p) {
-                $raw = $answers[$id] ?? null;
-                $raw = array_values(array_filter(array_map(fn ($v) => is_scalar($v) ? trim((string) $v) : '', (array) $raw), fn ($v) => $v !== ''));
-                if ($raw !== [] && $v = self::value($p, $raw, $source)) {
-                    $values[$id] = $v;
-                }
+            $values += $this->answer($ask, $source);
+            // czego wymaganego nie ma w opisie, bywa na zdjęciach z wymiarami od producenta
+            $missing = array_filter($ask, fn ($p, $id) => self::isRequired($p) && ! isset($values[$id]), ARRAY_FILTER_USE_BOTH);
+            if ($missing !== [] && $photos = $this->photoFacts($o)) {
+                $values += $this->answer($missing, $source."\nDane ze zdjęć producenta:\n".$photos);
             }
         }
         $defs = collect($defs)->keyBy(fn ($p) => (string) $p['id']);
@@ -267,11 +262,57 @@ class AllegroProductBuilder
         }
         $missing = $defs->filter(fn ($p, $id) => self::isRequired($p) && ! isset($values[$id]))->pluck('name')->all();
         if ($missing !== []) {
-            throw new AllegroDataMissing('Allegro wymaga danych, których nie ma w opisie w sklepie: '.implode(', ', $missing).'. Dopisz je do opisu produktu i kliknij „Szukaj w katalogu ponownie”.');
+            throw new AllegroDataMissing('Allegro wymaga danych, których nie ma w opisie w sklepie: '.implode(', ', $missing).'. Nie ma ich też na zdjęciach. Kliknij „Napraw” i dopisz je.');
         }
         [$product, $offer] = collect($values)->partition(fn ($v, $id) => $defs[$id]['options']['describesProduct'] ?? false);
 
         return [$product->values()->all(), $offer->values()->all()];
+    }
+
+    /**
+     * Wartości parametrów wybrane przez AI z podanego tekstu i sprawdzone z tym tekstem.
+     *
+     * @param array<string, array> $ask
+     * @return array<string, array>
+     */
+    private function answer(array $ask, string $source): array
+    {
+        $answers = $this->ai->ask(
+            'Wypełniasz parametry produktu na Allegro wyłącznie na podstawie podanych danych. Nie zgaduj: gdy danych nie ma wprost w tekście, zwróć null. '
+            .'Przy parametrze z listą wybierz wartości dokładnie tak, jak są zapisane na liście (kolor i materiał dopasuj do najbliższej pozycji). '
+            .'Gdy parametr jest wymagany, a na liście jest pozycja typu „inny” lub „nie dotyczy”, użyj jej, jeśli żadna inna nie pasuje. '
+            .'Liczby podawaj bez jednostki, przeliczone na jednostkę parametru, z kropką dziesiętną. Szerokość, głębokość i wysokość dotyczą całego złożonego produktu. '
+            .'Zwróć wyłącznie JSON: {"values": {"id parametru": ["wartość"] albo null}}.',
+            $source."\n\nParametry:\n".implode("\n", array_map(self::describe(...), $ask)))['values'] ?? [];
+        $values = [];
+        foreach ($ask as $id => $p) {
+            $raw = $answers[$id] ?? null;
+            $raw = array_values(array_filter(array_map(fn ($v) => is_scalar($v) ? trim((string) $v) : '', (array) $raw), fn ($v) => $v !== ''));
+            if ($raw !== [] && $v = self::value($p, $raw, $source)) {
+                $values[$id] = $v;
+            }
+        }
+
+        return $values;
+    }
+
+    /** Wymiary i dane techniczne przepisane ze zdjęć w sklepie, po jednym w wierszu. */
+    private function photoFacts(AllegroOffer $o): string
+    {
+        $facts = [];
+        foreach ($this->shopContent($o)['images'] as $url) {
+            try {
+                $res = $this->ai->ask('Odczytujesz dane ze zdjęcia produktu. Przepisz tylko wymiary i dane techniczne, które są napisane na zdjęciu. '
+                    .'Przy każdej liczbie napisz, co dokładnie mierzy, np. „wysokość siedziska 45 cm”. Gdy nie masz pewności, co mierzy, pomiń ją. Niczego nie szacuj. '
+                    .'Zwróć wyłącznie JSON: {"facts": ["...", "..."]}.',
+                    'Produkt: '.$o->title, ['Zdjęcie' => $this->ai->image(self::small($url, 1000))]);
+            } catch (Throwable) {
+                continue; // brakujące dane i tak pokaże panel
+            }
+            array_push($facts, ...array_filter((array) ($res['facts'] ?? []), is_string(...)));
+        }
+
+        return implode("\n", array_unique($facts));
     }
 
     /** Sprawdza wartość z zasadami parametru; null = nie do przyjęcia. */
@@ -386,6 +427,7 @@ class AllegroProductBuilder
             $feed?->title ? 'Nazwa u producenta: '.$feed->title : null,
             $feed?->category ? 'Kategoria u producenta: '.$feed->category : null,
             'Opis: '.mb_substr($text, 0, 6000),
+            $o->notes ? 'Dane dopisane przez sprzedawcę (najważniejsze): '.$o->notes : null,
         ]));
     }
 

@@ -138,6 +138,9 @@ Route::middleware('admin')->group(function () {
     Route::post('/allegro/automat', [AllegroController::class, 'saveAutomation'])->name('allegro.automation');
     Route::post('/allegro/aktualizuj', [AllegroController::class, 'requestSync'])->name('allegro.sync');
     Route::post('/allegro/produkty', [AllegroController::class, 'addProducts'])->name('allegro.products.add');
+    Route::get('/allegro/wybierz', [AllegroController::class, 'browse'])->name('allegro.browse');
+    Route::get('/allegro/produkty/{offer}/napraw', [AllegroController::class, 'fix'])->name('allegro.products.fix');
+    Route::post('/allegro/produkty/{offer}/napraw', [AllegroController::class, 'saveFix'])->name('allegro.products.fix.save');
     Route::post('/allegro/produkty/akcja', [AllegroController::class, 'bulk'])->name('allegro.products.bulk');
     Route::post('/allegro/produkty/{offer}', [AllegroController::class, 'updateProduct'])->name('allegro.products.update');
 });

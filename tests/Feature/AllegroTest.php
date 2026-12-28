@@ -136,6 +136,11 @@ class AllegroTest extends TestCase
                 : Http::response(['data' => ['orderCreate' => ['order' => ['id' => 'gid://shopify/Order/5', 'name' => '#1005'], 'userErrors' => []]]]),
             str_contains($q, 'orders(first') => Http::response(['data' => ['orders' => ['pageInfo' => ['hasNextPage' => false, 'endCursor' => null], 'nodes' => $this->shopOrders]]]),
             str_contains($q, 'tagsAdd') => Http::response(['data' => ['tagsAdd' => ['userErrors' => []]]]),
+            str_contains($q, 'collections(') => Http::response(['data' => ['collections' => ['pageInfo' => ['hasNextPage' => false], 'nodes' => [
+                ['id' => 'gid://shopify/Collection/44', 'title' => 'Wieszaki', 'productsCount' => ['count' => 2]], ['id' => 'gid://shopify/Collection/45', 'title' => 'Pusta', 'productsCount' => ['count' => 0]]]]]]),
+            str_contains($q, 'products(') => Http::response(['data' => ['products' => ['pageInfo' => ['hasNextPage' => true, 'hasPreviousPage' => false, 'startCursor' => 's1', 'endCursor' => 'e1'], 'nodes' => [
+                ['title' => 'Wieszak na ubrania', 'featuredMedia' => null, 'supplier' => ['value' => 'songmics'], 'variants' => ['nodes' => [['sku' => 'LBS15BX', 'title' => 'Default Title', 'price' => '200.00', 'inventoryQuantity' => 10]]]],
+                ['title' => 'Szafka', 'featuredMedia' => null, 'supplier' => null, 'variants' => ['nodes' => [['sku' => 'SZ-1', 'title' => 'biała', 'price' => '100.00', 'inventoryQuantity' => 4]]]]]]]]),
             str_contains($q, 'productVariants(') => Http::response(['data' => ['productVariants' => ['nodes' => [$node]]]]),
             str_contains($q, 'nodes(ids') => Http::response(['data' => ['nodes' => [$node]]]),
             str_contains($q, 'descriptionHtml') => Http::response(['data' => ['product' => ['descriptionHtml' => $this->html,
@@ -527,6 +532,8 @@ class AllegroTest extends TestCase
         $o = $this->auto();
         $this->run_(false);
         $this->assertSame(['id' => 'prod-1', 'parameters' => [['id' => '4', 'values' => ['72']]]], $this->sent('POST')[0]['productSet'][0]['product']);
+        $asked = collect(Http::recorded())->map(fn ($r) => json_encode($r[0]->data(), JSON_UNESCAPED_UNICODE))->first(fn ($b) => str_contains($b, 'Porównujesz'));
+        $this->assertStringContainsString('Kod producenta: '.$o->sku, $asked);
 
         $o->refresh()->update(['status' => 'matching', 'allegro_offer_id' => null, 'product_id' => null]);
         $this->ai['Porównujesz'] = ['choice' => 0, 'reason' => 'Inna marka.'];
@@ -606,9 +613,69 @@ class AllegroTest extends TestCase
         $this->assertSame('matching', $o->refresh()->status);
     }
 
+    public function test_products_are_picked_from_shop_by_category(): void
+    {
+        $this->listed();
+        $page = $this->admin()->get(route('allegro.browse', ['category' => '44', 'q' => 'wieszak OR "czarny"', 'sort' => 'stock']))->assertOk()
+            ->assertSee('Wieszaki (2)')->assertDontSee('Pusta (0)')->assertSee('Szafka – biała')->assertSee('110,99 zł')->assertSee('Już na liście')
+            ->assertSee('value="SZ-1"', false)->assertDontSee('value="LBS15BX"', false)->assertSee('after=e1', false);
+        $page->assertDontSee('Poprzednia strona');
+        $vars = collect($this->calls)->first(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'ProductSortKeys'))[2];
+        $this->assertSame(['status:active AND collection_id:44 AND inventory_total:>2 AND wieszak AND czarny', 'INVENTORY_TOTAL', true], [$vars['q'], $vars['sort'], $vars['reverse']]);
+        $this->admin()->get(route('allegro.browse', ['in_stock' => 0, 'before' => 's1']))->assertOk();
+        $vars = collect($this->calls)->last(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'ProductSortKeys'))[2];
+        $this->assertSame(['status:active', 30, 's1'], [$vars['q'], $vars['last'], $vars['before']]);
+        $this->assertArrayNotHasKey('first', $vars);
+    }
+
+    public function test_missing_dimension_is_read_from_photo(): void
+    {
+        $this->catalog = [];
+        $o = $this->auto(['Odczytujesz dane' => ['facts' => ['szerokość 72 cm']]]);
+        $this->html = '<p>Czarny wieszak.</p>';
+        $this->run_(false);
+        $this->assertContains(['id' => '4', 'values' => ['72']], $this->sent('POST')[0]['productSet'][0]['product']['parameters']);
+        $this->assertSame('listed', $o->refresh()->status);
+    }
+
+    public function test_seller_fixes_missing_data_photos_and_reserve(): void
+    {
+        $this->catalog = [];
+        $this->variant['inventoryQuantity'] = 1;
+        $o = $this->auto(['Sprawdzasz zdjęcie' => ['overlay_text' => 'Łatwy montaż', 'icons' => true]]);
+        $this->html = '<p>Czarny wieszak.</p>';
+        $this->run_(false);
+        $this->assertSame('no_match', $o->refresh()->status);
+        $this->admin()->get(route('allegro.index'))->assertSee(route('allegro.products.fix', $o), false)->assertSee('Wymagają uwagi (1)');
+        $this->admin()->get(route('allegro.products.fix', $o))->assertOk()->assertSee('Szerokość')->assertSee('a.jpg');
+
+        $this->admin()->post(route('allegro.products.fix.save', $o), ['notes' => 'szerokość 72 cm', 'stock_reserve' => 0, 'images' => ['https://cdn.shopify.com/a.jpg']])->assertSessionHasNoErrors();
+        $this->run_(false);
+        [$body] = $this->sent('POST');
+        $this->assertSame([['https://cdn.shopify.com/a.jpg'], 1], [$body['images'], $body['stock']['available']]);
+        $this->assertContains(['id' => '4', 'values' => ['72']], $body['productSet'][0]['product']['parameters']);
+        $this->admin()->get(route('allegro.products.fix', $o->refresh()))->assertOk()->assertDontSee('Brakujące dane');
+    }
+
+    public function test_seller_confirms_catalog_product_and_its_photos_are_used(): void
+    {
+        $this->catalog[0]['category']['id'] = '1';
+        $o = $this->auto(['Porównujesz' => ['choice' => 0, 'reason' => 'Inny kolor.'], 'Sprawdzasz zdjęcie' => ['overlay_text' => 'Hasło reklamowe', 'icons' => false]]);
+        $this->run_(false);
+        $this->assertFalse($o->refresh()->verified);
+        $this->admin()->get(route('allegro.products.fix', $o))->assertSee('To ten sam produkt')->assertSee('report/prod-1', false);
+        $this->admin()->post(route('allegro.products.fix.save', $o), ['confirmed_product_id' => 'obcy'])->assertSessionHasErrors('confirmed_product_id');
+        $this->admin()->post(route('allegro.products.fix.save', $o), ['confirmed_product_id' => 'prod-1'])->assertSessionHasNoErrors();
+        $this->run_(false);
+        [$body] = $this->sent('POST');
+        $this->assertSame('prod-1', $body['productSet'][0]['product']['id']);
+        $this->assertArrayNotHasKey('images', $body);
+    }
+
     public function test_panel_requires_login_and_info_page_is_public(): void
     {
         $this->get('/allegro')->assertRedirect(route('login'));
+        $this->get('/allegro/wybierz')->assertRedirect(route('login'));
         $this->get('/allegro-info')->assertOk()->assertSee('NELTOOLS');
     }
 }

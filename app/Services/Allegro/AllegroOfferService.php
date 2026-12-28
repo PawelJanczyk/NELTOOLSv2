@@ -14,7 +14,7 @@ use Throwable;
  * Oferty na Allegro z produktów sklepu.
  *
  * Zasady:
- *  - na Allegro trafiają tylko produkty dodane ręcznie do listy (po SKU),
+ *  - na Allegro trafiają tylko produkty dodane ręcznie do listy,
  *  - automat (gdy włączony) sam wystawia te, których dane się zgadzają; resztę opisuje i zostawia człowiekowi,
  *  - cena Allegro = stała cena produktu albo cena w sklepie + procent (własny produktu lub ogólny),
  *  - stan Allegro = stan w sklepie minus zapas bezpieczeństwa; szkic lub usunięty produkt = 0,
@@ -45,7 +45,12 @@ class AllegroOfferService
 
     public function stock(AllegroOffer $o, AllegroSetting $s): int
     {
-        return max(0, $o->shop_stock - $s->stock_reserve);
+        return max(0, $o->shop_stock - self::reserve($o, $s));
+    }
+
+    private static function reserve(AllegroOffer $o, AllegroSetting $s): int
+    {
+        return $o->stock_reserve ?? $s->stock_reserve;
     }
 
     /**
@@ -150,7 +155,9 @@ class AllegroOfferService
         $o->fill(['status' => 'ready', 'candidates' => $candidates, 'product_id' => $candidates[$index]['id'], 'product_data' => null, 'verified' => null,
             'message' => count($candidates) > 1 ? 'W katalogu Allegro jest kilka produktów z tym kodem. Sprawdź, czy wybrany jest właściwy.' : null]);
         if ($this->builder->isConfigured()) {
-            $pick = $this->builder->pickFromCatalog($o, $products);
+            // człowiek potwierdził ten produkt na stronie „Napraw”, więc nie pytamy AI o zgodność
+            $confirmed = array_search($o->confirmed_product_id, array_column($candidates, 'id'), true);
+            $pick = $confirmed !== false ? ['index' => $confirmed, 'reason' => ''] : $this->builder->pickFromCatalog($o, $products);
             if ($pick['index'] === null) {
                 $o->fill(['verified' => false, 'message' => 'Automat tego nie wystawi, bo produkt w katalogu Allegro się nie zgadza: '.$pick['reason']]);
             } else {
@@ -209,7 +216,7 @@ class AllegroOfferService
                 continue;
             }
             if ($this->stock($o, $s) < 1) {
-                $o->update(['message' => "Czeka na towar: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa {$s->stock_reserve} szt. Automat wystawi, gdy stan wzrośnie."]);
+                $o->update(['message' => "Czeka na towar: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa ".self::reserve($o, $s).' szt. Automat wystawi, gdy stan wzrośnie. Zapas tego produktu zmienisz w „Napraw”.']);
 
                 continue;
             }
@@ -241,7 +248,7 @@ class AllegroOfferService
             }
             $active = $o->publish_as === 'ACTIVE';
             if ($active && $stock < 1) {
-                throw new RuntimeException("Za mały stan, żeby wystawić: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa {$s->stock_reserve} szt.");
+                throw new RuntimeException("Za mały stan, żeby wystawić: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa ".self::reserve($o, $s).' szt.');
             }
 
             // Ochrona przed dublem: poprzednia próba mogła się udać mimo błędu połączenia, albo oferta z tym SKU już jest.
@@ -430,8 +437,21 @@ class AllegroOfferService
     {
         ['html' => $html, 'images' => $images] = $this->builder->shopContent($o);
 
+        if ($o->images) {
+            $images = $o->images; // wybrane ręcznie na stronie „Napraw”
+        } elseif ($this->builder->isConfigured()) {
+            try {
+                $images = $this->builder->cleanImages($images);
+            } catch (AllegroDataMissing $e) {
+                if (! $o->product_id) {
+                    throw $e;
+                }
+                $images = []; // produkt z katalogu ma tam własne zdjęcia
+            }
+        }
+
         return array_filter([
-            'images' => $this->builder->isConfigured() ? $this->builder->cleanImages($images) : $images,
+            'images' => $images,
             'description' => $html !== '' ? ['sections' => [['items' => [['type' => 'TEXT', 'content' => $html]]]]] : null,
         ]);
     }
