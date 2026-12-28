@@ -61,6 +61,26 @@ class AllegroProductBuilder
     }
 
     /**
+     * Zdjęcia wielu produktów jednym zapytaniem (do strony z zatrzymanymi).
+     *
+     * @param iterable<AllegroOffer> $offers
+     * @return array<string, array<int, string>> produkt w Shopify => adresy zdjęć
+     */
+    public function photos(iterable $offers): array
+    {
+        $out = [];
+        foreach (collect($offers)->pluck('shopify_product_id')->unique()->chunk(20) as $ids) {
+            $nodes = $this->shopify->graphql('query($ids: [ID!]!) { nodes(ids: $ids) { ... on Product { id media(first: 16, query: "media_type:IMAGE") { nodes { preview { image { url } } } } } } }',
+                ['ids' => $ids->values()->all()])['nodes'] ?? [];
+            foreach (array_filter($nodes) as $n) {
+                $out[$n['id']] = array_values(array_filter(array_map(fn ($m) => $m['preview']['image']['url'] ?? null, $n['media']['nodes'] ?? [])));
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Wybiera z katalogu Allegro ten sam produkt, co w sklepie.
      *
      * @param array<int, array> $products produkty z GET /sale/products
@@ -89,15 +109,14 @@ class AllegroProductBuilder
             }
         }
         $system = 'Porównujesz produkt ze sklepu z produktami, które Allegro wskazało dla naszego kodu EAN, więc zwykle to ten sam towar. '
-            .'Wskaż produkt, który go opisuje. Najmocniejszy dowód to ten sam kod producenta albo ten sam przedmiot na zdjęciu. '
-            .'Vasagle, Songmics i Feandrea to marki jednego producenta. '
-            .'NIE są powodem do odrzucenia: inaczej nazwany kolor (np. dąb zamiast brązowego), gdy zdjęcie pokazuje to samo, marka „bez marki” lub jej brak, '
-            .'ogólna nazwa, brak kodu producenta, inna jednostka (1817 mm to 181,7 cm, przelicz przed porównaniem), zamieniona szerokość z głębokością, wymiary z opakowania, brakujące dane, drobne różnice w wymiarach i ujęciu zdjęcia. '
-            .'Odrzuć produkt tylko wtedy, gdy ma markę innej firmy, na zdjęciu jest inny towar lub inny kolor, wymiary są wyraźnie błędne '
-            .'(kupujący dostałby mebel innej wielkości) albo nazwa lub kategoria dotyczy zupełnie innego rodzaju towaru. '
+            .'Najpierw porównaj zdjęcia. Jeśli pokazują ten sam przedmiot (ten sam kształt i budowę), wybierz ten produkt, także gdy inaczej nazwano kolor, '
+            .'zdjęcie jest inaczej ujęte, różni się kod producenta, marka to „bez marki”, nazwa jest ogólna, brakuje danych, zamieniono szerokość z głębokością '
+            .'albo użyto innej jednostki (1817 mm to 181,7 cm, przelicz przed porównaniem). Vasagle, Songmics i Feandrea to marki jednego producenta. '
+            .'Odrzuć produkt tylko wtedy, gdy: ma markę innej firmy; nazwa lub kategoria dotyczy innego rodzaju towaru; na zdjęciu jest wyraźnie inny model lub kolor; '
+            .'jest inna liczba sztuk w zestawie; wymiary różnią się o ponad 10% (kupujący dostałby towar innej wielkości). '
             .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "reason": "przy 0 jedno krótkie zdanie po polsku, co się nie zgadza"}.';
         $text = $this->facts($o)."\nKod producenta: {$o->sku}\n\nKatalog Allegro:\n".$list;
-        $res = $this->ai->ask($system, $text, $images);
+        $res = $this->ai->ask($system, $text, $images, true);
         $choice = (int) ($res['choice'] ?? 0);
 
         return $choice >= 1 && $choice <= count($products)
@@ -158,23 +177,35 @@ class AllegroProductBuilder
         // każde zdjęcie osobno: przy kilku naraz AI myli, na którym jest napis
         $clean = [];
         foreach ($urls as $url) {
-            $res = $this->ai->ask(
-                'Sprawdzasz zdjęcie produktu przed wystawieniem na Allegro, które odrzuca zdjęcia z napisami i grafiką dodaną w programie graficznym. '
-                .'Przepisz tylko tekst nałożony na zdjęcie (nagłówki, hasła, podpisy, wymiary, logo). Pomiń tekst, który jest częścią sfotografowanych przedmiotów: '
-                .'na opakowaniach, ekranach, książkach, przyciskach. Oceń też, czy nałożono ikony, plakietki, ramki albo złożono kilka ujęć w jedną planszę. '
-                .'Linie wymiarowe z liczbami i samo logo marki nie są ikonami. '
-                .'Zwróć wyłącznie JSON: {"overlay_text": "tekst albo pusty", "icons": true/false}.',
-                'Sprawdź to zdjęcie.', ['Zdjęcie' => $this->ai->image(self::small($url, 1000))]);
-            // niepełna ocena liczy się jak napis: lepiej wysłać mniej zdjęć niż stracić ofertę
-            if (($res['icons'] ?? true) === false && self::isAllowedText((string) ($res['overlay_text'] ?? 'brak oceny'))) {
+            if ($this->isCleanImage($url)) {
+                $clean[] = $url;
+            }
+        }
+        // zwykły model czasem bierze napis na opakowaniu za dodany; główne zdjęcia ocenia wtedy dokładniejszy
+        foreach ($clean === [] ? array_slice($urls, 0, 3) : [] as $url) {
+            if ($this->isCleanImage($url, true)) {
                 $clean[] = $url;
             }
         }
         if ($clean === []) {
-            throw new AllegroDataMissing('Na wszystkich zdjęciach w sklepie są napisy, a Allegro takie odrzuca. Kliknij „Napraw” i wybierz zdjęcia sam albo dodaj w sklepie zdjęcie bez napisów.');
+            throw new AllegroPhotosMissing('Na wszystkich zdjęciach w sklepie są napisy, a Allegro takie odrzuca. Wybierz zdjęcia sam albo dodaj w sklepie zdjęcie bez napisów.');
         }
 
         return $clean;
+    }
+
+    private function isCleanImage(string $url, bool $precise = false): bool
+    {
+        $res = $this->ai->ask(
+            'Sprawdzasz zdjęcie produktu przed wystawieniem na Allegro, które odrzuca zdjęcia z napisami i grafiką dodaną w programie graficznym. '
+            .'Przepisz tylko tekst nałożony na zdjęcie (nagłówki, hasła, podpisy, wymiary, logo). Pomiń tekst, który jest częścią sfotografowanych przedmiotów: '
+            .'na opakowaniach, ekranach, książkach, przyciskach. Oceń też, czy nałożono ikony, plakietki, ramki albo złożono kilka ujęć w jedną planszę. '
+            .'Linie wymiarowe z liczbami i samo logo marki nie są ikonami. '
+            .'Zwróć wyłącznie JSON: {"overlay_text": "tekst albo pusty", "icons": true/false}.',
+            'Sprawdź to zdjęcie.', ['Zdjęcie' => $this->ai->image(self::small($url, 1000))], $precise);
+
+        // niepełna ocena liczy się jak napis: lepiej wysłać mniej zdjęć niż stracić ofertę
+        return ($res['icons'] ?? true) === false && self::isAllowedText((string) ($res['overlay_text'] ?? 'brak oceny'));
     }
 
     public static function isAllowedText(string $text): bool
@@ -262,7 +293,7 @@ class AllegroProductBuilder
         }
         $missing = $defs->filter(fn ($p, $id) => self::isRequired($p) && ! isset($values[$id]))->pluck('name')->all();
         if ($missing !== []) {
-            throw new AllegroDataMissing('Allegro wymaga danych, których nie ma w opisie w sklepie: '.implode(', ', $missing).'. Nie ma ich też na zdjęciach. Kliknij „Napraw” i dopisz je.');
+            throw new AllegroDataMissing('Allegro wymaga danych, których nie ma w opisie w sklepie: '.implode(', ', $missing).'. Nie ma ich też na zdjęciach. Dopisz je w „Zatrzymane produkty”.');
         }
         [$product, $offer] = collect($values)->partition(fn ($v, $id) => $defs[$id]['options']['describesProduct'] ?? false);
 
@@ -280,7 +311,7 @@ class AllegroProductBuilder
         $answers = $this->ai->ask(
             'Wypełniasz parametry produktu na Allegro wyłącznie na podstawie podanych danych. Nie zgaduj: gdy danych nie ma wprost w tekście, zwróć null. '
             .'Przy parametrze z listą wybierz wartości dokładnie tak, jak są zapisane na liście (kolor i materiał dopasuj do najbliższej pozycji). '
-            .'Gdy parametr jest wymagany, a na liście jest pozycja typu „inny” lub „nie dotyczy”, użyj jej, jeśli żadna inna nie pasuje. '
+            .'Gdy parametr jest wymagany, a na liście jest pozycja typu „inny” lub „nie dotyczy”, użyj jej, jeśli żadna inna nie pasuje; zamiast „inny” możesz podać słowo z opisu. '
             .'Liczby podawaj bez jednostki, przeliczone na jednostkę parametru, z kropką dziesiętną. Szerokość, głębokość i wysokość dotyczą całego złożonego produktu. '
             .'Zwróć wyłącznie JSON: {"values": {"id parametru": ["wartość"] albo null}}.',
             $source."\n\nParametry:\n".implode("\n", array_map(self::describe(...), $ask)))['values'] ?? [];
@@ -325,10 +356,16 @@ class AllegroProductBuilder
         $id = (string) $p['id'];
         if (($p['type'] ?? '') === 'dictionary') {
             $raw = ($r['multipleChoices'] ?? false) ? $raw : array_slice($raw, 0, 1);
+            // pozycja typu „inny” wymaga podania własnej wartości
+            $other = (string) ($p['options']['ambiguousValueId'] ?? '');
+            $custom = ($p['options']['customValuesEnabled'] ?? false) && $other !== '';
             $ids = [];
             foreach ($raw as $v) {
                 foreach ($p['dictionary'] ?? [] as $d) {
                     if (mb_strtolower(trim((string) $d['value'])) === mb_strtolower($v)) {
+                        if ($custom && (string) $d['id'] === $other) {
+                            break; // sama „inna” bez wartości zostałaby odrzucona
+                        }
                         $ids[] = (string) $d['id'];
                         break;
                     }
@@ -337,11 +374,13 @@ class AllegroProductBuilder
             if ($ids !== []) {
                 return ['id' => $id, 'valuesIds' => array_values(array_unique($ids))];
             }
-            // własna wartość tylko dla danych pewnych (marka), nie dla podpowiedzi AI
-            $other = $p['options']['ambiguousValueId'] ?? null;
+            if (! $custom) {
+                return null;
+            }
 
-            return $source === null && ($p['options']['customValuesEnabled'] ?? false) && $other
-                ? ['id' => $id, 'valuesIds' => [(string) $other], 'values' => [$raw[0]]] : null;
+            // własna wartość: dane pewne (marka) albo słowa z opisu; „inny” od AI tylko przy parametrze wymaganym
+            return $source === null || mb_stripos($source, $raw[0]) !== false || self::isRequired($p)
+                ? ['id' => $id, 'valuesIds' => [$other], 'values' => [mb_substr($raw[0], 0, 50)]] : null;
         }
         if (in_array($p['type'] ?? '', ['integer', 'float'], true)) {
             $v = str_replace([',', ' '], ['.', ''], $raw[0]);

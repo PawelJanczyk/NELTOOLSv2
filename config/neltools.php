@@ -26,6 +26,8 @@ return [
         'api_key' => env('OPENAI_API_KEY'),
         // Domyślny model — tani i wystarczający do przeredagowania tytułów/opisów.
         'model' => env('OPENAI_MODEL', 'gpt-4.1-mini'),
+        // Dokładniejszy model do porównywania zdjęć przy wystawianiu na Allegro (używany rzadko).
+        'vision_model' => env('OPENAI_VISION_MODEL', 'gpt-4.1'),
         // Ceny za 1 mln tokenów (USD) — do szacowania kosztu. Aktualizowalne w .env.
         'price_input_per_1m' => (float) env('OPENAI_PRICE_INPUT', 0.40),
         'price_output_per_1m' => (float) env('OPENAI_PRICE_OUTPUT', 1.60),

@@ -227,6 +227,68 @@ class AllegroController extends Controller
         ]);
     }
 
+    /** Wszystkie zatrzymane produkty na jednej stronie, do hurtowego zatwierdzenia. */
+    public function review(AllegroProductBuilder $builder): View
+    {
+        $offers = AllegroOffer::whereNull('allegro_offer_id')->where('status', '!=', 'queued')->orderBy('title')->get()
+            ->filter(fn ($o) => $o->group(1) === 'fix')
+            ->groupBy(fn ($o) => $o->problem === 'catalog' && ! $o->candidates ? 'other' : ($o->problem ?? 'other'));
+        $photos = [];
+        $error = null;
+        try {
+            $photos = $builder->photos($offers['photos'] ?? []);
+        } catch (Throwable $e) {
+            $error = 'Nie udało się pobrać zdjęć ze sklepu: '.$e->getMessage();
+        }
+
+        return view('allegro.review', ['groups' => $offers, 'photos' => $photos, 'error' => $error, 's' => AllegroSetting::current(),
+            'busy' => AllegroOffer::whereIn('status', ['matching', 'queued'])->count()]);
+    }
+
+    public function saveReview(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'ids' => ['required', 'array', 'max:500'],
+            'ids.*' => ['integer'],
+            'action' => ['required', Rule::in(['approve', 'remove'])],
+            'product' => ['array'],
+            'product.*' => ['string', 'max:64'],
+            'images' => ['array'],
+            'images.*' => ['array', 'max:16'],
+            'images.*.*' => ['string', 'max:1000', 'url:https'],
+            'notes' => ['array'],
+            'notes.*' => ['nullable', 'string', 'max:2000'],
+        ], ['ids.required' => 'Zaznacz przynajmniej jeden produkt.']);
+        $done = 0;
+        $skipped = [];
+        foreach (AllegroOffer::whereIn('id', $data['ids'])->whereNull('allegro_offer_id')->where('status', '!=', 'queued')->get() as $o) {
+            if ($data['action'] === 'remove') {
+                $o->delete();
+                $done++;
+
+                continue;
+            }
+            $change = match ($o->problem) {
+                'catalog' => in_array($data['product'][$o->id] ?? null, array_column($o->candidates ?? [], 'id'), true)
+                    ? ['confirmed_product_id' => $data['product'][$o->id]] : null,
+                'photos' => empty($data['images'][$o->id]) ? null : ['images' => $data['images'][$o->id]],
+                'data' => ($notes = trim((string) ($data['notes'][$o->id] ?? ''))) === '' ? null : ['notes' => $notes],
+                default => [],
+            };
+            if ($change === null) {
+                $skipped[] = $o->sku;
+
+                continue;
+            }
+            $o->update($change + ['status' => 'matching', 'message' => null]);
+            $done++;
+        }
+        $back = redirect()->route('allegro.review')->with('status', $data['action'] === 'remove' ? "Usunięto z listy: {$done}."
+            : "Zatwierdzono: {$done}. ".(AllegroSetting::current()->auto_enabled ? 'Automat wystawi je w ciągu kilku minut.' : 'Panel przygotuje je w ciągu kilku minut.'));
+
+        return $skipped === [] ? $back : $back->withErrors(['ids' => 'Pominięto, bo nie wybrano zdjęcia lub nie dopisano danych: '.implode(', ', $skipped).'.']);
+    }
+
     /** Strona zatrzymanego produktu: co jest nie tak i co można z tym zrobić. */
     public function fix(AllegroOffer $offer, AllegroProductBuilder $builder, AllegroOfferService $service): View
     {

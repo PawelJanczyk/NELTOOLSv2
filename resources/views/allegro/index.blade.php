@@ -148,6 +148,8 @@
             <a href="#produkty" data-group="{{ $k }}" class="{{ $k === '' ? 'active' : '' }}">{{ $name }} ({{ $k === '' ? $offers->count() : $groups->filter(fn ($g) => $g === $k)->count() }})</a>
         @endforeach
     </div>
+    @php($stopped = $offers->filter(fn ($o) => ! $o->allegro_offer_id && $groups[$o->id] === 'fix')->count())
+    @if($stopped)<p style="margin-top:0"><a class="btn" href="{{ route('allegro.review') }}">Zatrzymane produkty ({{ $stopped }}): sprawdź wszystkie naraz</a></p>@endif
     <div class="al-scroll">
     <table class="al-table">
         <thead><tr>
