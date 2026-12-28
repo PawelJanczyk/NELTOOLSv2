@@ -23,11 +23,13 @@ class AllegroOrderService
 {
     public const TAG = 'allegro';
 
+    public const TAG_FOREIGN = 'allegro-zagranica';
+
     public const TAG_CANCELLED = 'allegro-anulowane';
 
     private const PAGE = 100;
 
-    public function __construct(private readonly AllegroClient $allegro, private readonly ShopifyClient $shopify) {}
+    public function __construct(private readonly AllegroClient $allegro, private readonly ShopifyClient $shopify, private readonly NbpRates $rates) {}
 
     /** @return array{created: int, cancelled: int, errors: int} */
     public function sync(): array
@@ -49,7 +51,7 @@ class AllegroOrderService
             if (isset($known[$id]) || self::boughtAt($form)->lt($since)) {
                 continue;
             }
-            $order = AllegroOrder::create(['checkout_id' => $id, 'status' => 'creating'] + self::summary($form));
+            $order = AllegroOrder::create(['checkout_id' => $id, 'status' => 'creating'] + $this->summary($form));
             $st[$this->import($order, $form, $s, retry: false) ? 'created' : 'errors']++;
         }
         $s->update(['orders_checked_at' => $started]);
@@ -175,7 +177,7 @@ class AllegroOrderService
         $lines = [];
         $total = 0.0;
         foreach ($form['lineItems'] as $l) {
-            $price = self::pln($l['price']);
+            $price = $this->pln($l['price']);
             $qty = (int) $l['quantity'];
             $total += $price * $qty;
             $offer = $offers[(string) $l['offer']['id']] ?? null;
@@ -189,7 +191,7 @@ class AllegroOrderService
                 'taxLines' => $this->tax($price * $qty, $s),
             ]);
         }
-        $shipping = isset($delivery['cost']) ? self::pln($delivery['cost']) : 0.0;
+        $shipping = isset($delivery['cost']) ? $this->pln($delivery['cost']) : 0.0;
         $total = round($total + $shipping, 2);
 
         $point = $delivery['pickupPoint'] ?? null;
@@ -199,7 +201,7 @@ class AllegroOrderService
             'processedAt' => self::boughtAt($form)->toIso8601ZuluString(),
             'sourceName' => self::TAG,
             'sourceIdentifier' => (string) $form['id'],
-            'tags' => [self::TAG],
+            'tags' => self::isForeign($form) ? [self::TAG, self::TAG_FOREIGN] : [self::TAG],
             'taxesIncluded' => true,
             'lineItems' => $lines,
             'shippingAddress' => array_filter([
@@ -218,7 +220,10 @@ class AllegroOrderService
             'note' => $this->note($form, $method, $total),
         ];
 
-        $paid = isset($form['payment']['paidAmount']) ? self::pln($form['payment']['paidAmount']) : 0.0;
+        $paid = isset($form['payment']['paidAmount']) ? $this->pln($form['payment']['paidAmount']) : 0.0;
+        if (abs($paid - $total) < 0.01 * (count($lines) + 2) && self::isForeign($form)) {
+            $paid = $total; // różnica to tylko zaokrąglenia przy przeliczaniu waluty
+        }
         if ($paid > 0) {
             $order['transactions'] = [['kind' => 'SALE', 'status' => 'SUCCESS', 'gateway' => 'Allegro', 'amountSet' => self::money(min($paid, $total))]];
         } else {
@@ -233,10 +238,14 @@ class AllegroOrderService
         $buyer = $form['buyer'] ?? [];
         $invoice = $form['invoice'] ?? [];
         $company = $invoice['address']['company'] ?? null;
-        $toPay = $form['summary']['totalToPay']['amount'] ?? null;
+        $toPay = isset($form['summary']['totalToPay']) ? $this->pln($form['summary']['totalToPay']) : null;
+        $currency = $form['summary']['totalToPay']['currency'] ?? 'PLN';
+        $foreign = self::isForeign($form);
 
         return implode("\n", array_filter([
             'Zamówienie z Allegro '.$form['id'],
+            $foreign ? 'WYSYŁKA ZA GRANICĘ ('.($form['delivery']['address']['countryCode'] ?? '?').'): nadajesz z własnego magazynu, nie dostawca.' : null,
+            $currency !== 'PLN' ? "Kupujący zapłacił w walucie: {$form['summary']['totalToPay']['amount']} {$currency}, przeliczone po średnim kursie NBP ".$this->rates->rate($currency).'.' : null,
             'Kupujący: '.($buyer['login'] ?? '?').(empty($buyer['email']) ? '' : ', '.$buyer['email']),
             empty($form['delivery']['address']['phoneNumber']) ? null : 'Telefon do dostawy: '.$form['delivery']['address']['phoneNumber'],
             'Dostawa: '.$method,
@@ -247,7 +256,7 @@ class AllegroOrderService
                 $invoice['address']['street'] ?? null,
                 trim(($invoice['address']['zipCode'] ?? '').' '.($invoice['address']['city'] ?? '')),
             ])),
-            $toPay !== null && abs((float) $toPay - $total) >= 0.01 ? "Uwaga: na Allegro do zapłaty było {$toPay} zł (np. kupon)." : null,
+            $toPay !== null && abs($toPay - $total) >= ($currency === 'PLN' ? 0.01 : 0.1) ? "Uwaga: na Allegro do zapłaty było {$toPay} zł (np. kupon)." : null,
             empty($form['messageToSeller']) ? null : 'Wiadomość kupującego: '.$form['messageToSeller'],
         ]));
     }
@@ -259,13 +268,15 @@ class AllegroOrderService
         return $rate <= 0 ? [] : [['title' => 'VAT', 'rate' => round($rate, 4), 'priceSet' => self::money($gross - $gross / (1 + $rate))]];
     }
 
-    private static function pln(array $price): float
+    /** Kwota w złotych; zagraniczne serwisy podają ją w walucie kraju, więc przeliczamy po średnim kursie NBP. */
+    private function pln(array $price): float
     {
-        if (($price['currency'] ?? 'PLN') !== 'PLN') {
-            throw new RuntimeException("Zamówienie w walucie {$price['currency']} — trzeba je wpisać do Shopify ręcznie.");
-        }
+        return round((float) $price['amount'] * $this->rates->rate($price['currency'] ?? 'PLN'), 2);
+    }
 
-        return (float) $price['amount'];
+    private static function isForeign(array $form): bool
+    {
+        return ($form['delivery']['address']['countryCode'] ?? 'PL') !== 'PL' || ! in_array($form['marketplace']['id'] ?? 'allegro-pl', ['allegro-pl', 'allegro-business-pl'], true);
     }
 
     private static function money(float $amount): array
@@ -278,10 +289,10 @@ class AllegroOrderService
         return \Illuminate\Support\Carbon::parse(collect($form['lineItems'] ?? [])->max('boughtAt') ?: ($form['updatedAt'] ?? 'now'));
     }
 
-    private static function summary(array $form): array
+    private function summary(array $form): array
     {
         return [
-            'total' => $form['summary']['totalToPay']['amount'] ?? null,
+            'total' => rescue(fn () => $this->pln($form['summary']['totalToPay']), null, false),
             'items' => array_map(fn ($l) => ['name' => (string) $l['offer']['name'], 'qty' => (int) $l['quantity']], $form['lineItems'] ?? []),
             'bought_at' => self::boughtAt($form),
         ];
