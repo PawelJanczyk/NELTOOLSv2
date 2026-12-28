@@ -112,16 +112,44 @@ class AllegroProductBuilder
             .'Najpierw porównaj zdjęcia. Jeśli pokazują ten sam przedmiot (ten sam kształt i budowę), wybierz ten produkt, także gdy inaczej nazwano kolor, '
             .'zdjęcie jest inaczej ujęte, różni się kod producenta, marka to „bez marki”, nazwa jest ogólna, brakuje danych, zamieniono szerokość z głębokością '
             .'albo użyto innej jednostki (1817 mm to 181,7 cm, przelicz przed porównaniem). Vasagle, Songmics i Feandrea to marki jednego producenta. '
-            .'Odrzuć produkt tylko wtedy, gdy: ma markę innej firmy; nazwa lub kategoria dotyczy innego rodzaju towaru; na zdjęciu jest wyraźnie inny model lub kolor; '
-            .'jest inna liczba sztuk w zestawie; wymiary różnią się o ponad 10% (kupujący dostałby towar innej wielkości). '
-            .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "reason": "przy 0 jedno krótkie zdanie po polsku, co się nie zgadza"}.';
+            .'Odrzuć produkt, gdy na zdjęciu jest wyraźnie inny model lub kolor. Takie samo zdjęcie nie wystarczy, bo karta może mieć błędne dane, '
+            .'które zobaczy kupujący, dlatego dla wybranego produktu oceń osobno: '
+            .'category_ok: czy nazwa i kategoria na Allegro dotyczą tego rodzaju towaru (łóżko w kategorii podstawek pod kadzidła to false); '
+            .'quantity_ok: czy liczba sztuk w zestawie jest taka sama (brak danych to true); '
+            .'size_ok: czy wymiary i pojemność różnią się najwyżej o 10% (brak danych to true). '
+            .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "category_ok": true/false, "quantity_ok": true/false, "size_ok": true/false, '
+            .'"reason": "gdy coś się nie zgadza, jedno krótkie zdanie po polsku, co dokładnie"}.';
         $text = $this->facts($o)."\nKod producenta: {$o->sku}\n\nKatalog Allegro:\n".$list;
         $res = $this->ai->ask($system, $text, $images, true);
         $choice = (int) ($res['choice'] ?? 0);
 
-        return $choice >= 1 && $choice <= count($products)
-            ? ['index' => $choice - 1, 'reason' => '']
-            : ['index' => null, 'reason' => trim((string) ($res['reason'] ?? '')) ?: 'produkt w katalogu nie zgadza się z naszym'];
+        $reason = trim((string) ($res['reason'] ?? '')) ?: 'produkt w katalogu nie zgadza się z naszym';
+        if ($choice < 1 || $choice > count($products)) {
+            return ['index' => null, 'reason' => $reason];
+        }
+        if ($brand = self::foreignBrand(array_values($products)[$choice - 1])) {
+            return ['index' => null, 'reason' => "karta Allegro ma markę innej firmy ({$brand})."];
+        }
+        foreach (['category_ok', 'quantity_ok', 'size_ok'] as $check) {
+            if (($res[$check] ?? true) === false) {
+                return ['index' => null, 'reason' => $reason];
+            }
+        }
+
+        return ['index' => $choice - 1, 'reason' => ''];
+    }
+
+    /** Marka na karcie Allegro, jeśli należy do innej firmy niż nasi producenci. */
+    private static function foreignBrand(array $product): ?string
+    {
+        foreach ($product['parameters'] ?? [] as $x) {
+            $brand = trim((string) (((array) ($x['valuesLabels'] ?? $x['values'] ?? []))[0] ?? ''));
+            if (mb_strtolower((string) ($x['name'] ?? '')) === 'marka' && $brand !== '') {
+                return preg_match('/songmics|vasagle|feandrea|vidaxl|euziel|bez marki|^(inn[aey]|brak|nieokreślon[aey]|no ?name|-)$/iu', $brand) ? null : $brand;
+            }
+        }
+
+        return null;
     }
 
     /** Uzupełnia parametry, których wymaga kategoria, a których nie ma produkt w katalogu. */

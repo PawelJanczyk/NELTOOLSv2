@@ -755,6 +755,28 @@ class AllegroTest extends TestCase
         $this->assertSame('listed', $o->refresh()->status);
     }
 
+    public function test_same_photo_does_not_hide_wrong_card_data(): void
+    {
+        $this->catalog[0]['parameters'][] = ['name' => 'Marka', 'valuesLabels' => ['Relaxdays']];
+        $o = $this->auto();
+        $this->run_(false);
+        $this->assertSame([false, 'catalog'], [$o->refresh()->verified, $o->problem]);
+        $this->assertStringContainsString('Relaxdays', $o->message);
+        $this->assertSame([], $this->sent('POST', 'product-offers'));
+
+        array_pop($this->catalog[0]['parameters']);
+        $this->catalog[0]['parameters'][] = ['name' => 'Marka', 'valuesLabels' => ['Songmics']];
+        $o->update(['status' => 'matching']);
+        $this->ai['Porównujesz'] = ['choice' => 1, 'category_ok' => false, 'quantity_ok' => true, 'size_ok' => true, 'reason' => 'Karta to podstawka pod kadzidła.'];
+        $this->run_(false);
+        $this->assertStringContainsString('kadzidła', $o->refresh()->message);
+
+        $o->update(['status' => 'matching']);
+        $this->ai['Porównujesz'] = ['choice' => 1, 'category_ok' => true, 'quantity_ok' => true, 'size_ok' => true, 'reason' => ''];
+        $this->run_(false);
+        $this->assertSame('listed', $o->refresh()->status);
+    }
+
     public function test_low_stock_is_waiting_not_error_and_rejected_extra_parameters_are_dropped(): void
     {
         $o = $this->auto();
