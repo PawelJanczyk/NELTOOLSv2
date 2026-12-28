@@ -56,6 +56,9 @@ class AllegroTest extends TestCase
 
     private ?\Closure $onOfferCreate = null;
 
+    /** Odpowiedź dokładniejszego modelu, gdy ma być inna niż zwykłego */
+    private ?\Closure $onPreciseAi = null;
+
     /** Odpowiedzi AI: fragment polecenia => odpowiedź */
     private array $ai = [];
 
@@ -76,6 +79,9 @@ class AllegroTest extends TestCase
     private function openai(Request $r)
     {
         $this->calls[] = ['AI', $r['messages'][0]['content'], $r['messages'][1]['content']];
+        if ($this->onPreciseAi && $r['model'] === 'dokladny') {
+            return ($this->onPreciseAi)($r['messages'][0]['content']);
+        }
         foreach ($this->ai as $needle => $answer) {
             if (str_contains($r['messages'][0]['content'], $needle)) {
                 if ($answer instanceof \Closure) {
@@ -142,6 +148,7 @@ class AllegroTest extends TestCase
                 ['title' => 'Wieszak na ubrania', 'featuredMedia' => null, 'supplier' => ['value' => 'songmics'], 'variants' => ['nodes' => [['sku' => 'LBS15BX', 'title' => 'Default Title', 'price' => '200.00', 'inventoryQuantity' => 10]]]],
                 ['title' => 'Szafka', 'featuredMedia' => null, 'supplier' => null, 'variants' => ['nodes' => [['sku' => 'SZ-1', 'barcode' => '590123', 'title' => 'biała', 'price' => '100.00', 'inventoryQuantity' => 4]]]]]]]]),
             str_contains($q, 'productVariants(') => Http::response(['data' => ['productVariants' => ['nodes' => [$node]]]]),
+            str_contains($q, '... on Product {') => Http::response(['data' => ['nodes' => [['id' => 'gid://shopify/Product/1', 'media' => ['nodes' => array_map(fn ($u) => ['preview' => ['image' => ['url' => $u]]], $this->media)]]]]]),
             str_contains($q, 'nodes(ids') => Http::response(['data' => ['nodes' => [$node]]]),
             str_contains($q, 'descriptionHtml') => Http::response(['data' => ['product' => ['descriptionHtml' => $this->html,
                 'media' => ['nodes' => array_map(fn ($u) => ['preview' => ['image' => ['url' => $u]]], $this->media)]]]]),
@@ -288,8 +295,8 @@ class AllegroTest extends TestCase
         $this->variant['inventoryQuantity'] = 2;
         $o->update(['status' => 'queued', 'publish_as' => 'ACTIVE', 'product_id' => 'prod-1']);
         $this->run_(false);
-        $this->assertSame('error', $o->refresh()->status);
-        $this->assertStringContainsString('Za mały stan', $o->message);
+        $this->assertSame('ready', $o->refresh()->status);
+        $this->assertStringContainsString('Czeka na towar', $o->message);
         $this->assertSame([], $this->sent('POST'));
     }
 
@@ -648,6 +655,68 @@ class AllegroTest extends TestCase
         // ponowne dodanie bez ceny nie kasuje ustalonej
         $this->admin()->post(route('allegro.products.add'), ['skus' => 'LBS15BX']);
         $this->assertSame(189.5, AllegroOffer::sole()->fixed_price);
+    }
+
+    public function test_stopped_products_are_approved_in_bulk(): void
+    {
+        $this->catalog[0]['category']['id'] = '1';
+        $this->catalog[0]['images'] = [['url' => 'https://a.allegroimg.com/karta.jpg']];
+        $a = $this->auto(['Porównujesz' => ['choice' => 0, 'reason' => 'Inny kolor.']]);
+        $base = ['status' => 'no_match', 'allegro_offer_id' => null, 'allegro_status' => null, 'product_id' => null];
+        $b = $this->listed(['sku' => 'B', 'problem' => 'photos', 'status' => 'error'] + $base);
+        $c = $this->listed(['sku' => 'C', 'problem' => 'data', 'message' => 'Brak: Waga'] + $base);
+        $d = $this->listed(['sku' => 'D', 'problem' => 'data'] + $base);
+        $e = $this->listed(['sku' => 'E', 'status' => 'error', 'message' => 'Inny błąd'] + $base);
+        $this->run_(false);
+        $this->assertSame(['catalog', false], [$a->refresh()->problem, $a->verified]);
+
+        $this->admin()->get(route('allegro.index'))->assertSee('Zatrzymane produkty (5)');
+        $this->admin()->get(route('allegro.review'))->assertOk()->assertSee('karta.jpg', false)->assertSee('Inny kolor.')->assertDontSee('Automat tego nie wystawi')
+            ->assertSee('Zdjęcia do wyboru (1)')->assertSee('images['.$b->id.'][]', false)->assertSee('Brak: Waga')->assertSee('Inny błąd');
+
+        $this->admin()->post(route('allegro.review.save'), ['action' => 'approve'])->assertSessionHasErrors('ids');
+        $this->admin()->post(route('allegro.review.save'), ['action' => 'approve', 'ids' => [$a->id, $b->id, $c->id, $d->id, $e->id],
+            'product' => [$a->id => 'prod-1'], 'images' => [$b->id => ['https://cdn.shopify.com/a.jpg']], 'notes' => [$c->id => 'waga 5 kg', $d->id => ' ']])
+            ->assertSessionHasErrors('ids')->assertSessionHas('status', fn ($m) => str_contains($m, 'Zatwierdzono: 4'));
+        $this->assertSame(['prod-1', 'matching'], [$a->refresh()->confirmed_product_id, $a->status]);
+        $this->assertSame([['https://cdn.shopify.com/a.jpg'], 'waga 5 kg', 'no_match', 'matching'], [$b->refresh()->images, $c->refresh()->notes, $d->refresh()->status, $e->refresh()->status]);
+
+        $this->admin()->post(route('allegro.review.save'), ['action' => 'remove', 'ids' => [$d->id]]);
+        $this->assertNull($d->fresh());
+    }
+
+    public function test_low_stock_is_waiting_not_error_and_rejected_extra_parameters_are_dropped(): void
+    {
+        $o = $this->auto();
+        $this->catalog[0]['category']['id'] = '55';
+        $this->onOfferCreate = fn (Request $r) => isset(json_decode($r->body(), true)['productSet'][0]['product']['parameters'])
+            ? Http::response(['errors' => [['userMessage' => 'Niepoprawna wartość parametru Marka (Songmics) dla produktu w ofercie. Wybrany produkt nie ma ustawionej wartości tego parametru.']]], 422)
+            : Http::response(['id' => '777', 'publication' => ['status' => 'ACTIVE']], 201);
+        $this->run_(false);
+        $this->assertSame('queued', $o->refresh()->status);
+        $this->run_(false);
+        $this->assertSame(['listed', null], [$o->refresh()->status, $o->message]);
+
+        $this->variant['inventoryQuantity'] = 1;
+        $o->update(['status' => 'queued', 'publish_as' => 'ACTIVE', 'allegro_offer_id' => null, 'allegro_status' => null]);
+        $this->run_(false);
+        $this->assertSame(['ready', 'wait'], [$o->refresh()->status, $o->group(0)]);
+        $this->assertStringContainsString('Czeka na towar', $o->message);
+    }
+
+    public function test_photo_with_text_on_packaging_gets_second_opinion_and_missing_model_falls_back(): void
+    {
+        $this->catalog = [];
+        $o = $this->auto(['Sprawdzasz zdjęcie' => ['overlay_text' => 'Hasło', 'icons' => false]]);
+        config(['neltools.openai.vision_model' => 'dokladny']);
+        $this->onPreciseAi = fn (string $system) => Http::response(['choices' => [['message' => ['content' => json_encode(['overlay_text' => '', 'icons' => false])]]]]);
+        $this->run_(false);
+        $this->assertSame('listed', $o->refresh()->status);
+
+        $o->update(['status' => 'matching', 'allegro_offer_id' => null, 'allegro_status' => null]);
+        $this->onPreciseAi = fn () => Http::response(['error' => ['message' => 'model_not_found']], 404);
+        $this->run_(false);
+        $this->assertSame(['error', 'photos'], [$o->refresh()->status, $o->problem]);
     }
 
     public function test_missing_dimension_is_read_from_photo(): void

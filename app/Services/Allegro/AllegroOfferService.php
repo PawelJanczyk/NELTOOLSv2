@@ -48,6 +48,11 @@ class AllegroOfferService
         return max(0, $o->shop_stock - self::reserve($o, $s));
     }
 
+    private static function waiting(AllegroOffer $o, AllegroSetting $s): string
+    {
+        return "Czeka na towar: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa ".self::reserve($o, $s).' szt. Automat wystawi, gdy stan wzrośnie. Zapas tego produktu zmienisz w „Napraw”.';
+    }
+
     private static function reserve(AllegroOffer $o, AllegroSetting $s): int
     {
         return $o->stock_reserve ?? $s->stock_reserve;
@@ -117,12 +122,13 @@ class AllegroOfferService
     /** Szuka produktu w katalogu Allegro po kodzie EAN. */
     public function match(AllegroOffer $o): void
     {
+        $o->problem = null;
         try {
             if (! $o->ean) {
                 $o->ean = self::feedEan($o->sku);
             }
             if (! $o->ean) {
-                $o->update(['status' => 'no_match', 'message' => 'Produkt nie ma kodu EAN ani w sklepie, ani w pliku Songmics.']);
+                $o->update(['status' => 'no_match', 'problem' => 'data', 'message' => 'Produkt nie ma kodu EAN ani w sklepie, ani w pliku Songmics.']);
 
                 return;
             }
@@ -140,7 +146,7 @@ class AllegroOfferService
                 try {
                     $o->fill(['product_data' => $this->builder->newProduct($o), 'verified' => true, 'status' => 'ready', 'message' => null]);
                 } catch (AllegroDataMissing $e) {
-                    $o->fill(['status' => 'no_match', 'message' => self::short($e)]);
+                    $o->fill(['status' => 'no_match', 'problem' => 'data', 'message' => self::short($e)]);
                 }
                 $o->save();
 
@@ -157,20 +163,20 @@ class AllegroOfferService
     private function useCatalog(AllegroOffer $o, array $products, array $candidates): void
     {
         $index = array_search($o->product_id, array_column($candidates, 'id'), true) ?: 0;
-        $o->fill(['status' => 'ready', 'candidates' => $candidates, 'product_id' => $candidates[$index]['id'], 'product_data' => null, 'verified' => null,
+        $o->fill(['status' => 'ready', 'candidates' => $candidates, 'product_id' => $candidates[$index]['id'], 'product_data' => null, 'verified' => null, 'problem' => null,
             'message' => count($candidates) > 1 ? 'W katalogu Allegro jest kilka produktów z tym kodem. Sprawdź, czy wybrany jest właściwy.' : null]);
         if ($this->builder->isConfigured()) {
             // człowiek potwierdził ten produkt na stronie „Napraw”, więc nie pytamy AI o zgodność
             $confirmed = array_search($o->confirmed_product_id, array_column($candidates, 'id'), true);
             $pick = $confirmed !== false ? ['index' => $confirmed, 'reason' => ''] : $this->builder->pickFromCatalog($o, $products);
             if ($pick['index'] === null) {
-                $o->fill(['verified' => false, 'message' => 'Automat tego nie wystawi, bo produkt w katalogu Allegro się nie zgadza: '.$pick['reason']]);
+                $o->fill(['verified' => false, 'problem' => 'catalog', 'message' => 'Automat tego nie wystawi, bo produkt w katalogu Allegro się nie zgadza: '.$pick['reason']]);
             } else {
                 $o->fill(['product_id' => $candidates[$pick['index']]['id'], 'message' => null]);
                 try {
                     $o->fill(['product_data' => $this->builder->completeCatalogProduct($o, $products[$pick['index']]) ?: null, 'verified' => true]);
                 } catch (AllegroDataMissing $e) {
-                    $o->fill(['verified' => false, 'message' => self::short($e)]);
+                    $o->fill(['verified' => false, 'problem' => 'data', 'message' => self::short($e)]);
                 }
             }
         }
@@ -221,7 +227,7 @@ class AllegroOfferService
                 continue;
             }
             if ($this->stock($o, $s) < 1) {
-                $o->update(['message' => "Czeka na towar: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa ".self::reserve($o, $s).' szt. Automat wystawi, gdy stan wzrośnie. Zapas tego produktu zmienisz w „Napraw”.']);
+                $o->update(['message' => self::waiting($o, $s)]);
 
                 continue;
             }
@@ -252,6 +258,12 @@ class AllegroOfferService
                 throw new RuntimeException('Brak ceny produktu w sklepie.');
             }
             $active = $o->publish_as === 'ACTIVE';
+            if ($active && $stock < 1 && ! $o->allegro_offer_id && $o->canBeListed()) {
+                // to nie błąd: automat wystawi, gdy wróci towar
+                $o->update(['status' => 'ready', 'publish_as' => null, 'message' => self::waiting($o, $s)]);
+
+                return;
+            }
             if ($active && $stock < 1) {
                 throw new RuntimeException("Za mały stan, żeby wystawić: w sklepie {$o->shop_stock} szt., zapas bezpieczeństwa ".self::reserve($o, $s).' szt.');
             }
@@ -297,7 +309,15 @@ class AllegroOfferService
                     $o->refresh(); // pokazujemy pierwotny błąd
                 }
             }
-            $o->update(['status' => $o->allegro_offer_id ? 'listed' : 'error', 'publish_as' => null, 'message' => self::short($e)]);
+            // karta w katalogu nie przyjmuje naszego uzupełnienia parametrów: wystawiamy bez niego
+            if ($e instanceof AllegroException && ! $o->allegro_offer_id && $o->product_id && isset($o->product_data['product'])
+                && str_contains($e->getMessage(), 'nie ma ustawionej wartości tego parametru')) {
+                $o->update(['product_data' => array_diff_key($o->product_data, ['product' => 1]) ?: null]); // zostaje w kolejce
+
+                return;
+            }
+            $o->update(['status' => $o->allegro_offer_id ? 'listed' : 'error', 'publish_as' => null, 'message' => self::short($e),
+                'problem' => $e instanceof AllegroPhotosMissing ? 'photos' : null]);
         }
     }
 
