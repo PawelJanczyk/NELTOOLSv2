@@ -14,10 +14,10 @@ class AllegroShopBrowser
 
     public function __construct(private readonly ShopifyClient $shopify) {}
 
-    /** @return array<string, string> numer kolekcji => nazwa z liczbą produktów */
+    /** @return array<string, array{name: string, count: int}> numer kolekcji => nazwa i liczba produktów */
     public function categories(): array
     {
-        return Cache::remember('neltools:allegro_categories', 3600, function () {
+        return Cache::remember('neltools:allegro_shop_categories', 3600, function () {
             $out = [];
             $cursor = null;
             do {
@@ -25,7 +25,7 @@ class AllegroShopBrowser
                     ['cursor' => $cursor])['collections'] ?? [];
                 foreach ($c['nodes'] ?? [] as $n) {
                     if (($count = (int) ($n['productsCount']['count'] ?? 0)) > 0) {
-                        $out[(string) preg_replace('/\D/', '', $n['id'])] = trim($n['title'])." ({$count})";
+                        $out[(string) preg_replace('/\D/', '', $n['id'])] = ['name' => trim($n['title']), 'count' => $count];
                     }
                 }
                 $cursor = $c['pageInfo']['endCursor'] ?? null;
@@ -41,39 +41,80 @@ class AllegroShopBrowser
      */
     public function products(array $f, int $reserve): array
     {
-        $query = ['status:active'];
-        if (! empty($f['category'])) {
-            $query[] = 'collection_id:'.preg_replace('/\D/', '', $f['category']);
-        }
-        if ($f['in_stock'] ?? false) {
-            $query[] = 'inventory_total:>'.$reserve;
-        }
         // znaki składni wyszukiwarki Shopify zamieniamy na spacje; każde słowo musi wystąpić
-        foreach (preg_split('/\s+/u', preg_replace('/[^\p{L}\p{N}\-.,]+/u', ' ', (string) ($f['q'] ?? '')), -1, PREG_SPLIT_NO_EMPTY) as $word) {
-            if (! in_array(strtoupper($word), ['AND', 'OR', 'NOT'], true) && ($word = ltrim($word, '-')) !== '') {
-                $query[] = $word;
-            }
+        $words = array_values(array_filter(array_map(fn ($w) => ltrim($w, '-'), preg_split('/\s+/u', preg_replace('/[^\p{L}\p{N}\-.,]+/u', ' ', (string) ($f['q'] ?? '')))),
+            fn ($w) => $w !== '' && ! in_array(strtoupper($w), ['AND', 'OR', 'NOT'], true)));
+        if (! empty($f['category'])) {
+            return $this->fromCategory($f, $words, $reserve);
         }
+
+        $query = array_merge(['status:active'], ($f['in_stock'] ?? false) ? ['inventory_total:>'.$reserve] : [], $words);
         [$sort, $reverse] = match ($f['sort'] ?? 'title') {
             'newest' => ['CREATED_AT', true],
             'stock' => ['INVENTORY_TOTAL', true],
             default => ['TITLE', false],
         };
-        $back = ! empty($f['before']);
+        $res = $this->fetch(['q' => implode(' AND ', $query), 'sort' => $sort, 'reverse' => $reverse]
+            + (! empty($f['before']) ? ['last' => self::PER_PAGE, 'before' => $f['before']] : ['first' => self::PER_PAGE, 'after' => $f['after'] ?? null]));
+
+        return [
+            'items' => $res['items'],
+            'prev' => ($res['page']['hasPreviousPage'] ?? false) ? $res['page']['startCursor'] : null,
+            'next' => ($res['page']['hasNextPage'] ?? false) ? $res['page']['endCursor'] : null,
+        ];
+    }
+
+    /**
+     * Shopify zwraca pusty wynik, gdy filtr kolekcji połączy się ze stanem albo szukanym słowem,
+     * więc pobieramy całą kategorię i filtrujemy ją tutaj. Zamiast kursora jest numer pierwszego produktu.
+     *
+     * @param array<int, string> $words
+     */
+    private function fromCategory(array $f, array $words, int $reserve): array
+    {
+        $id = preg_replace('/\D/', '', $f['category']);
+        $all = collect(Cache::remember('neltools:allegro_category:'.$id, 600, function () use ($id) {
+            $items = [];
+            $cursor = null;
+            do {
+                $res = $this->fetch(['q' => 'status:active AND collection_id:'.$id, 'sort' => 'TITLE', 'reverse' => false, 'first' => 50, 'after' => $cursor]);
+                array_push($items, ...$res['items']);
+                $cursor = $res['page']['endCursor'] ?? null;
+            } while ($res['page']['hasNextPage'] ?? false);
+
+            return $items;
+        }))->filter(fn ($i) => (! ($f['in_stock'] ?? false) || $i['stock'] > $reserve)
+            && collect($words)->every(fn ($w) => mb_stripos($i['title'].' '.$i['sku'], $w) !== false));
+        $all = match ($f['sort'] ?? 'title') {
+            'newest' => $all->sortByDesc('created'),
+            'stock' => $all->sortByDesc('stock'),
+            default => $all,
+        };
+        $start = max(0, (int) (($f['before'] ?? null) ?: ($f['after'] ?? 0)));
+
+        return [
+            'items' => $all->slice($start, self::PER_PAGE)->values()->all(),
+            'prev' => $start > 0 ? (string) max(0, $start - self::PER_PAGE) : null,
+            'next' => $all->count() > $start + self::PER_PAGE ? (string) ($start + self::PER_PAGE) : null,
+        ];
+    }
+
+    /** @return array{items: array<int, array>, page: array} */
+    private function fetch(array $vars): array
+    {
         $res = $this->shopify->graphql(<<<'GQL'
         query($q: String!, $first: Int, $after: String, $last: Int, $before: String, $sort: ProductSortKeys, $reverse: Boolean) {
           products(first: $first, after: $after, last: $last, before: $before, query: $q, sortKey: $sort, reverse: $reverse) {
             pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
             nodes {
-              title
+              title createdAt
               featuredMedia { preview { image { url } } }
               supplier: metafield(namespace: "nelhome", key: "supplier") { value }
               variants(first: 10) { nodes { sku title price inventoryQuantity } }
             }
           }
         }
-        GQL, ['q' => implode(' AND ', $query), 'sort' => $sort, 'reverse' => $reverse]
-            + ($back ? ['last' => self::PER_PAGE, 'before' => $f['before']] : ['first' => self::PER_PAGE, 'after' => $f['after'] ?? null]))['products'] ?? [];
+        GQL, $vars)['products'] ?? [];
 
         $items = [];
         foreach ($res['nodes'] ?? [] as $p) {
@@ -83,18 +124,13 @@ class AllegroShopBrowser
                     'sku' => trim((string) ($v['sku'] ?? '')),
                     'title' => $p['title'].($variant !== '' && $variant !== 'Default Title' ? ' – '.$variant : ''),
                     'image' => $p['featuredMedia']['preview']['image']['url'] ?? null,
-                    'supplier' => ShopifyClient::normalizeSupplier($p['supplier']['value'] ?? null),
                     'price' => isset($v['price']) ? (float) $v['price'] : null,
                     'stock' => max(0, (int) ($v['inventoryQuantity'] ?? 0)),
+                    'created' => (string) ($p['createdAt'] ?? ''),
                 ];
             }
         }
-        $page = $res['pageInfo'] ?? [];
 
-        return [
-            'items' => $items,
-            'prev' => ($page['hasPreviousPage'] ?? false) ? $page['startCursor'] : null,
-            'next' => ($page['hasNextPage'] ?? false) ? $page['endCursor'] : null,
-        ];
+        return ['items' => $items, 'page' => $res['pageInfo'] ?? []];
     }
 }
