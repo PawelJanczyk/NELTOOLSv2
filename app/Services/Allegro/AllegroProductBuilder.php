@@ -82,7 +82,7 @@ class AllegroProductBuilder
         $list = '';
         foreach (array_values($products) as $i => $p) {
             $n = $i + 1;
-            $params = collect($p['parameters'] ?? [])->map(fn ($x) => ($x['name'] ?? '').': '.implode(', ', (array) ($x['valuesLabels'] ?? $x['values'] ?? [])).($x['unit'] ?? ''))->implode('; ');
+            $params = collect($p['parameters'] ?? [])->map(fn ($x) => ($x['name'] ?? '').': '.implode(', ', (array) ($x['valuesLabels'] ?? $x['values'] ?? [])).(isset($x['valuesLabels']) ? '' : ($x['unit'] ?? '')))->implode('; ');
             $list .= "{$n}. {$p['name']} | kategoria: ".implode(' > ', array_column($p['category']['path'] ?? [], 'name'))." | {$params}\n";
             if ($i < 5 && ! empty($p['images'][0]['url'])) {
                 $add("Zdjęcie produktu {$n} z katalogu", $p['images'][0]['url']);
@@ -92,7 +92,7 @@ class AllegroProductBuilder
             .'Wskaż produkt, który go opisuje. Najmocniejszy dowód to ten sam kod producenta albo ten sam przedmiot na zdjęciu. '
             .'Vasagle, Songmics i Feandrea to marki jednego producenta. '
             .'NIE są powodem do odrzucenia: inaczej nazwany kolor (np. dąb zamiast brązowego), gdy zdjęcie pokazuje to samo, marka „bez marki” lub jej brak, '
-            .'ogólna nazwa, zamieniona szerokość z głębokością, wymiary z opakowania, brakujące dane, drobne różnice w wymiarach i ujęciu zdjęcia. '
+            .'ogólna nazwa, brak kodu producenta, inna jednostka (1817 mm to 181,7 cm, przelicz przed porównaniem), zamieniona szerokość z głębokością, wymiary z opakowania, brakujące dane, drobne różnice w wymiarach i ujęciu zdjęcia. '
             .'Odrzuć produkt tylko wtedy, gdy ma markę innej firmy, na zdjęciu jest inny towar lub inny kolor, wymiary są wyraźnie błędne '
             .'(kupujący dostałby mebel innej wielkości) albo nazwa lub kategoria dotyczy zupełnie innego rodzaju towaru. '
             .'Zwróć wyłącznie JSON: {"choice": numer albo 0, "reason": "przy 0 jedno krótkie zdanie po polsku, co się nie zgadza"}.';

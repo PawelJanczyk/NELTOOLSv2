@@ -138,7 +138,7 @@ class AllegroTest extends TestCase
             str_contains($q, 'tagsAdd') => Http::response(['data' => ['tagsAdd' => ['userErrors' => []]]]),
             str_contains($q, 'collections(') => Http::response(['data' => ['collections' => ['pageInfo' => ['hasNextPage' => false], 'nodes' => [
                 ['id' => 'gid://shopify/Collection/44', 'title' => 'Wieszaki', 'productsCount' => ['count' => 2]], ['id' => 'gid://shopify/Collection/45', 'title' => 'Pusta', 'productsCount' => ['count' => 0]]]]]]),
-            str_contains($q, 'products(') => Http::response(['data' => ['products' => ['pageInfo' => ['hasNextPage' => true, 'hasPreviousPage' => false, 'startCursor' => 's1', 'endCursor' => 'e1'], 'nodes' => [
+            str_contains($q, 'products(') => Http::response(['data' => ['products' => ['pageInfo' => ['hasNextPage' => empty($r['variables']['after']) && empty($r['variables']['before']), 'hasPreviousPage' => false, 'startCursor' => 's1', 'endCursor' => 'e1'], 'nodes' => [
                 ['title' => 'Wieszak na ubrania', 'featuredMedia' => null, 'supplier' => ['value' => 'songmics'], 'variants' => ['nodes' => [['sku' => 'LBS15BX', 'title' => 'Default Title', 'price' => '200.00', 'inventoryQuantity' => 10]]]],
                 ['title' => 'Szafka', 'featuredMedia' => null, 'supplier' => null, 'variants' => ['nodes' => [['sku' => 'SZ-1', 'title' => 'biała', 'price' => '100.00', 'inventoryQuantity' => 4]]]]]]]]),
             str_contains($q, 'productVariants(') => Http::response(['data' => ['productVariants' => ['nodes' => [$node]]]]),
@@ -616,16 +616,25 @@ class AllegroTest extends TestCase
     public function test_products_are_picked_from_shop_by_category(): void
     {
         $this->listed();
-        $page = $this->admin()->get(route('allegro.browse', ['category' => '44', 'q' => 'wieszak OR "czarny"', 'sort' => 'stock']))->assertOk()
+        $this->admin()->get(route('allegro.browse', ['q' => 'wieszak OR "czarny"', 'sort' => 'stock']))->assertOk()
             ->assertSee('Wieszaki (2)')->assertDontSee('Pusta (0)')->assertSee('Szafka – biała')->assertSee('110,99 zł')->assertSee('Już na liście')
-            ->assertSee('value="SZ-1"', false)->assertDontSee('value="LBS15BX"', false)->assertSee('after=e1', false);
-        $page->assertDontSee('Poprzednia strona');
-        $vars = collect($this->calls)->first(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'ProductSortKeys'))[2];
-        $this->assertSame(['status:active AND collection_id:44 AND inventory_total:>2 AND wieszak AND czarny', 'INVENTORY_TOTAL', true], [$vars['q'], $vars['sort'], $vars['reverse']]);
+            ->assertSee('value="SZ-1"', false)->assertDontSee('value="LBS15BX"', false)->assertSee('after=e1', false)->assertDontSee('Poprzednia strona');
+        $asked = fn () => collect($this->calls)->filter(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'ProductSortKeys'))->pluck(2)->values();
+        $vars = $asked()->last();
+        $this->assertSame(['status:active AND inventory_total:>2 AND wieszak AND czarny', 'INVENTORY_TOTAL', true], [$vars['q'], $vars['sort'], $vars['reverse']]);
         $this->admin()->get(route('allegro.browse', ['in_stock' => 0, 'before' => 's1']))->assertOk();
-        $vars = collect($this->calls)->last(fn ($c) => $c[0] === 'GQL' && str_contains($c[1], 'ProductSortKeys'))[2];
+        $vars = $asked()->last();
         $this->assertSame(['status:active', 30, 's1'], [$vars['q'], $vars['last'], $vars['before']]);
         $this->assertArrayNotHasKey('first', $vars);
+
+        // kategoria: pobierana w całości (dwie strony po 2 produkty), a stan i słowa sprawdza panel
+        $this->calls = [];
+        $this->admin()->get(route('allegro.browse', ['category' => '44', 'q' => 'szafka']))->assertOk()->assertSee('Szafka – biała')->assertDontSee('Wieszak na ubrania');
+        $this->assertSame(['status:active AND collection_id:44', null, 'e1'], [$asked()[0]['q'], $asked()[0]['after'], $asked()[1]['after']]);
+        AllegroSetting::current()->update(['stock_reserve' => 5]);
+        $this->admin()->get(route('allegro.browse', ['category' => '44']))->assertSee('Wieszak na ubrania')->assertDontSee('Szafka – biała');
+        $this->admin()->get(route('allegro.browse', ['category' => '44', 'in_stock' => 0, 'after' => '30']))->assertSee('Nie ma takich produktów')->assertSee('before=0', false);
+        $this->assertCount(2, $asked()); // kolejne widoki z pamięci
     }
 
     public function test_missing_dimension_is_read_from_photo(): void

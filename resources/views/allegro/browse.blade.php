@@ -16,6 +16,7 @@
     .pk-card input { position: absolute; top: 10px; left: 10px; width: 22px; height: 22px; accent-color: var(--accent); }
     .pk-img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: #fff; }
     .pk-body { display: block; padding: 12px; } .pk-name { display: block; font-weight: 600; line-height: 1.35; margin-bottom: 6px; }
+    .btn:disabled { opacity: .45; cursor: default; }
     .pk-bar { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-top: 18px; }
     @media (max-width: 800px) { .pk-filters { grid-template-columns: 1fr; } .pk-grid { grid-template-columns: 1fr 1fr; } }
 </style>
@@ -29,7 +30,11 @@
     <div class="field"><label for="pk-cat">Kategoria</label>
         <select id="pk-cat" name="category" onchange="this.form.submit()">
             <option value="">wszystkie</option>
-            @foreach($categories as $id => $name)<option value="{{ $id }}" @selected(($f['category'] ?? '') === (string) $id)>{{ $name }}</option>@endforeach
+            @foreach(collect($categories)->groupBy(fn ($c) => $c['count'] >= 10 ? 'Główne kategorie' : 'Małe kategorie (poniżej 10 produktów)', true)->sortKeys() as $group => $list)
+                <optgroup label="{{ $group }}">
+                    @foreach($list as $id => $c)<option value="{{ $id }}" @selected(($f['category'] ?? '') === (string) $id)>{{ $c['name'] }} ({{ $c['count'] }})</option>@endforeach
+                </optgroup>
+            @endforeach
         </select></div>
     <div class="field"><label for="pk-q">Szukaj (nazwa lub SKU)</label><input id="pk-q" type="text" name="q" value="{{ $f['q'] ?? '' }}" placeholder="np. wieszak"></div>
     <div class="field"><label for="pk-sort">Kolejność</label>
@@ -60,10 +65,10 @@
     @endforeach
 </div>
 
-@if($prev || $next)
+@if($prev !== null || $next !== null)
 <div class="row-actions" style="margin-top:18px">
-    @if($prev)<a class="btn secondary" href="{{ route('allegro.browse', $keep + ['before' => $prev]) }}">← Poprzednia strona</a>@endif
-    @if($next)<a class="btn secondary" href="{{ route('allegro.browse', $keep + ['after' => $next]) }}">Następna strona →</a>@endif
+    @if($prev !== null)<a class="btn secondary" href="{{ route('allegro.browse', $keep + ['before' => $prev]) }}">← Poprzednia strona</a>@endif
+    @if($next !== null)<a class="btn secondary" href="{{ route('allegro.browse', $keep + ['after' => $next]) }}">Następna strona →</a>@endif
 </div>
 @endif
 
