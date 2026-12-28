@@ -21,7 +21,7 @@ use Throwable;
 
 class AllegroController extends Controller
 {
-    private const OPTIONS_CACHE = 'neltools:allegro_options_v2';
+    private const OPTIONS_CACHE = 'neltools:allegro_options_v3';
 
     public const HANDLING = ['PT24H' => '24 godziny', 'P2D' => '2 dni', 'P3D' => '3 dni', 'P4D' => '4 dni', 'P5D' => '5 dni', 'P7D' => '7 dni', 'P10D' => '10 dni', 'P14D' => '14 dni'];
 
@@ -462,6 +462,9 @@ class AllegroController extends Controller
         ] as $key => [$path, $field]) {
             try {
                 foreach ($client->get($path)[$field] ?? [] as $row) {
+                    if (($row['features']['managedByAllegro'] ?? false) || ($row['features']['isFulfillment'] ?? false)) {
+                        continue; // gotowe cenniki Allegro: magazyn Allegro albo Smart, a wysyłamy sami lub od dostawcy
+                    }
                     $out[$key][(string) $row['id']] = (string) ($row['name'] ?? $row['id']);
                     if ($key === 'shipping') { // zagraniczne serwisy, do których dowozi ten cennik
                         $out['markets'][(string) $row['id']] = array_values(array_intersect(array_keys(AllegroOffer::MARKETS), array_column($row['marketplaces'] ?? [], 'id')));

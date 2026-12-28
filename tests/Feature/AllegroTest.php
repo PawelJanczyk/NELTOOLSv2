@@ -115,7 +115,7 @@ class AllegroTest extends TestCase
         return match (true) {
             $path === '/me' => Http::response(['login' => 'nelhome_pl']),
             $path === '/sale/products' => Http::response(['products' => $this->catalog]),
-            $path === '/sale/shipping-rates' => Http::response(['shippingRates' => [['id' => 'pl', 'name' => 'Krajowy', 'marketplaces' => [['id' => 'allegro-pl']]],
+            $path === '/sale/shipping-rates' => Http::response(['shippingRates' => [['id' => 'ful', 'name' => 'One Fulfillment International', 'features' => ['managedByAllegro' => true, 'isFulfillment' => true], 'marketplaces' => [['id' => 'allegro-cz']]], ['id' => 'pl', 'name' => 'Krajowy', 'marketplaces' => [['id' => 'allegro-pl']]],
                 ['id' => 'zagr', 'name' => 'Z Czechami', 'marketplaces' => [['id' => 'allegro-pl'], ['id' => 'allegro-cz'], ['id' => 'allegro-hu']]]]]),
             $path === '/sale/offers' => Http::response(['offers' => $this->existingOffers]),
             $path === '/sale/matching-categories' => Http::response(['matchingCategories' => [
@@ -695,7 +695,7 @@ class AllegroTest extends TestCase
         $this->offer['additionalMarketplaces'] = ['allegro-cz' => ['publication' => ['state' => 'APPROVED'], 'sellingMode' => ['price' => ['amount' => '1290.00', 'currency' => 'CZK']]],
             'allegro-hu' => ['publication' => ['state' => 'REFUSED', 'refusalReasons' => [['code' => 'VQR007_CATEGORY_NOT_VISIBLE_IN_NAVIGATION_TREE']]]]];
 
-        $this->admin()->get(route('allegro.foreign'))->assertOk()->assertSee('Z Czechami (Czechy, Węgry)')->assertDontSee('Krajowy (');
+        $this->admin()->get(route('allegro.foreign'))->assertOk()->assertSee('Z Czechami (Czechy, Węgry)')->assertDontSee('One Fulfillment')->assertDontSee('Krajowy (');
         $this->admin()->post(route('allegro.foreign.save'), ['action' => 'on', 'ids' => [$o->id]])->assertSessionHasErrors('shipping_rates_id');
         $this->admin()->post(route('allegro.foreign.save'), ['action' => 'on', 'shipping_rates_id' => 'zagr'])->assertSessionHasErrors('ids');
         $this->admin()->post(route('allegro.foreign.save'), ['action' => 'on', 'ids' => [$o->id], 'shipping_rates_id' => 'zagr'])->assertSessionHasNoErrors();
